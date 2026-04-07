@@ -29,7 +29,9 @@ metadata:
             "name": "numaresourcesscheduler"
           },
           "spec": {
-            "imageSpec": "quay.io/openshift-kni/scheduler-plugins:4.21-snapshot"
+            "imageSpec": "quay.io/openshift-kni/scheduler-plugins:4.21-snapshot",
+            "logLevel": "Normal",
+            "schedulerName": "topo-aware-scheduler"
           }
         },
         {
@@ -57,12 +59,14 @@ metadata:
             "name": "numaresourcesscheduler"
           },
           "spec": {
-            "imageSpec": "quay.io/openshift-kni/scheduler-plugins:4.21-snapshot"
+            "imageSpec": "quay.io/openshift-kni/scheduler-plugins:4.21-snapshot",
+            "logLevel": "Normal",
+            "schedulerName": "topo-aware-scheduler"
           }
         }
       ]
     capabilities: Basic Install
-    createdAt: "2026-12-19T10:09:45Z"
+    createdAt: "2026-12-22T13:34:06Z"
     features.operators.openshift.io/cnf: "true"
     features.operators.openshift.io/cni: "false"
     features.operators.openshift.io/csi: "false"
