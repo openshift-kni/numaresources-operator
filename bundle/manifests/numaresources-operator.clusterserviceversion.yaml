@@ -29,7 +29,9 @@ metadata:
             "name": "numaresourcesscheduler"
           },
           "spec": {
-            "imageSpec": "quay.io/openshift-kni/scheduler-plugins:4.17-snapshot"
+            "imageSpec": "quay.io/openshift-kni/scheduler-plugins:4.17-snapshot",
+            "logLevel": "Normal",
+            "schedulerName": "topo-aware-scheduler"
           }
         },
         {
@@ -57,42 +59,32 @@ metadata:
             "name": "numaresourcesscheduler"
           },
           "spec": {
-            "imageSpec": "URL_OF_SCHEDULER_IMAGE_FROM_REDHAT_REGISTRY",
+            "imageSpec": "quay.io/openshift-kni/scheduler-plugins:4.17-snapshot",
             "logLevel": "Normal",
             "schedulerName": "topo-aware-scheduler"
-          }
-        },
-        {
-          "apiVersion": "nodetopology.openshift.io/v1alpha1",
-          "kind": "NUMAResourcesScheduler",
-          "metadata": {
-            "name": "numaresourcesscheduler"
-          },
-          "spec": {
-            "imageSpec": "quay.io/openshift-kni/scheduler-plugins:4.17-snapshot"
           }
         }
       ]
     capabilities: Basic Install
-    olm.skipRange: '>=4.16.0 <4.17.0'
-    operators.operatorframework.io/builder: operator-sdk-v1.25.0
-    operators.operatorframework.io/project_layout: go.kubebuilder.io/v3
+    features.operators.openshift.io/cnf: "true"
+    features.operators.openshift.io/cni: "false"
+    features.operators.openshift.io/csi: "false"
     features.operators.openshift.io/disconnected: "true"
     features.operators.openshift.io/fips-compliant: "true"
     features.operators.openshift.io/proxy-aware: "false"
-    features.operators.openshift.io/csi: "false"
-    features.operators.openshift.io/cni: "false"
-    features.operators.openshift.io/cnf: "true"
     features.operators.openshift.io/tls-profiles: "false"
     features.operators.openshift.io/token-auth-aws: "false"
     features.operators.openshift.io/token-auth-azure: "false"
     features.operators.openshift.io/token-auth-gcp: "false"
+    olm.skipRange: '>=4.16.0 <4.17.0'
     operators.openshift.io/valid-subscription: |-
       [
         "OpenShift Kubernetes Engine",
         "OpenShift Container Platform",
         "OpenShift Platform Plus"
       ]
+    operators.operatorframework.io/builder: operator-sdk-v1.25.0
+    operators.operatorframework.io/project_layout: go.kubebuilder.io/v3
   name: numaresources-operator.v4.17.999-snapshot
   namespace: placeholder
 spec:
