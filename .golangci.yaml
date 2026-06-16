@@ -52,3 +52,11 @@ linters-settings:
         deny:
           - pkg: "k8s.io/kubernetes"
             desc: Importing k8s.io/kubernetes as library is not supported
+
+issues:
+  exclude-rules:
+    # Conversion, reconciliation, and their tests must handle the legacy field.
+    - path: '^(api/numaresourcesoperator/v1alpha1/numaresourcesoperator_conversion|controllers/numaresourcesoperator_controller(_test)?|test/e2e/install/install_test)\.go$'
+      text: 'SA1019: .*\.Spec\.ExporterImage is deprecated:'
+      linters:
+        - staticcheck
