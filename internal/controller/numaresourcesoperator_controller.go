@@ -34,7 +34,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/client-go/tools/record"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
@@ -96,7 +95,6 @@ type NUMAResourcesOperatorReconciler struct {
 	Namespace           string
 	Images              images.Data
 	ImagePullPolicy     corev1.PullPolicy
-	Recorder            record.EventRecorder
 	ForwardMCPConds     bool
 	OverridableRTEImage bool
 	// RTEMetricsTLS is derived from apiserver.config.openshift.io/cluster TLS profile at operator
@@ -241,18 +239,13 @@ func (r *NUMAResourcesOperatorReconciler) degradeStatus(ctx context.Context, ini
 
 func (r *NUMAResourcesOperatorReconciler) reconcileResourceAPI(ctx context.Context, instance *nropv1.NUMAResourcesOperator, trees []nodegroupv1.Tree) intreconcile.Step {
 	if annotations.IsNRTAPIDefinitionCluster(instance.Annotations) {
-		// should never happen, so let's be vocal. Very vocal.
-		r.Recorder.Eventf(instance, corev1.EventTypeWarning, "SkipCRDInstall", "Skipped to install Node Resource Topology CRD: caused by annotation")
+		klog.InfoS("Skipped NRT CRD install: caused by annotation")
 		return intreconcile.StepSuccess()
 	}
-	applied, err := r.syncNodeResourceTopologyAPI(ctx)
+	_, err := r.syncNodeResourceTopologyAPI(ctx)
 	if err != nil {
-		r.Recorder.Eventf(instance, corev1.EventTypeWarning, "FailedCRDInstall", "Failed to install Node Resource Topology CRD: %v", err)
 		err = fmt.Errorf("FailedAPISync: %w", err)
 		return intreconcile.StepFailed(err)
-	}
-	if applied {
-		r.Recorder.Eventf(instance, corev1.EventTypeNormal, "SuccessfulCRDInstall", "Node Resource Topology CRD installed")
 	}
 	return intreconcile.StepSuccess()
 }
