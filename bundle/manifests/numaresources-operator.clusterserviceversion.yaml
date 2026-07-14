@@ -396,6 +396,7 @@ spec:
         - apiGroups:
           - ""
           resources:
+          - configmaps
           - namespaces
           - nodes
           - persistentvolumeclaims
