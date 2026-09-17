@@ -75,24 +75,29 @@ const (
 	skipHyperShiftKCDetachReason = "Skipped until OCPBUGS-88738 (hypershift#8890): HCCO does not delete mirrored kubelet ConfigMap on guest cluster after KC detach"
 )
 
-var _ = Describe("[Install] continuousIntegration", Serial, func() {
-	var initialized bool
-	var wrs []workarounds.Interface
+var _ = Describe("[Install]", Serial, Ordered, func() {
+	var deployer deploy.Deployer
+	var nroObj *nropv1.NUMAResourcesOperator
 
-	BeforeEach(func() {
-		if !initialized {
-			Expect(e2eclient.ClientsEnabled).To(BeTrue(), "failed to create runtime-controller client")
-			wrs = append(wrs, workarounds.ForPrometheus())
-
-			applyWorkarounds(wrs)
+	BeforeAll(func() {
+		Expect(e2eclient.ClientsEnabled).To(BeTrue(), "failed to create runtime-controller client")
+		if configuration.Plat == platform.HyperShift {
+			Skip(skipHyperShiftKCDetachReason)
 		}
-		initialized = true
+		applyWorkarounds([]workarounds.Interface{workarounds.ForPrometheus()})
+		deployer = deploy.NewForPlatform(configuration.Plat)
+		nroObj = deployer.Deploy(context.TODO(), configuration.MachineConfigPoolUpdateTimeout)
 	})
 
-	Context("with a running cluster with all the components", func() {
+	AfterAll(func() {
+		if deployer == nil {
+			return
+		}
+		deployer.Teardown(context.TODO(), 5*time.Minute)
+	})
+
+	Context("continuousIntegration with a running cluster with all the components", func() {
 		It("[test_id:47574][tier0] should perform overall deployment and verify the condition is reported as available", func() {
-			deployer := deploy.NewForPlatform(configuration.Plat)
-			nroObj := deployer.Deploy(context.TODO(), configuration.MachineConfigPoolUpdateTimeout)
 			nname := client.ObjectKeyFromObject(nroObj)
 			Expect(nname.Name).ToNot(BeEmpty())
 
@@ -166,22 +171,6 @@ var _ = Describe("[Install] continuousIntegration", Serial, func() {
 			Expect(rteContainer.SecurityContext.SELinuxOptions.Type).To(Equal(selinux.RTEContextType), "container %s is running with wrong selinux context", rteContainer.Name)
 		})
 	})
-})
-
-var _ = Describe("[Install] durability", Serial, func() {
-	var initialized bool
-	var wrs []workarounds.Interface
-
-	BeforeEach(func() {
-		if !initialized {
-			Expect(e2eclient.ClientsEnabled).To(BeTrue(), "failed to create runtime-controller client")
-			wrs = append(wrs, workarounds.ForPrometheus())
-
-			applyWorkarounds(wrs)
-		}
-		initialized = true
-	})
-
 	Context("with deploying NUMAResourcesOperator with wrong name", func() {
 		It("should do nothing", func() {
 			nroObj := objects.TestNRO(objects.NROWithMCPSelector(objects.EmptyMatchLabels()))
@@ -214,25 +203,7 @@ var _ = Describe("[Install] durability", Serial, func() {
 		})
 	})
 
-	Context("with a running cluster with all the components and overall deployment", func() {
-		var deployer deploy.Deployer
-		var nroObj *nropv1.NUMAResourcesOperator
-
-		BeforeEach(func() {
-			if configuration.Plat == platform.HyperShift {
-				Skip(skipHyperShiftKCDetachReason)
-			}
-			deployer = deploy.NewForPlatform(configuration.Plat)
-			nroObj = deployer.Deploy(context.TODO(), configuration.MachineConfigPoolUpdateTimeout)
-		})
-
-		AfterEach(func() {
-			if deployer == nil {
-				return
-			}
-			deployer.Teardown(context.TODO(), 5*time.Minute)
-		})
-
+	Context("durability with a running cluster with all the components and overall deployment", func() {
 		It("[tier1] should reject custom ExporterImage and go Degraded without changing the DaemonSet", func(ctx context.Context) {
 			By("getting up-to-date NRO object")
 			nroKey := objects.NROObjectKey()
