@@ -196,6 +196,13 @@ function runtests() {
 		echo "running no tests"
 		return 0
 	fi
+	echo "Deploying host-level sample device for serial scheduler coverage"
+	runcmd rte/hack/deploy-hostlevel-device.sh
+	runcmd rte/hack/check-ds.sh oc sampledevices device-plugin-hostlevel-a-ds
+	if [[ "${DRY_RUN}" != "true" ]]; then
+		export E2E_NROP_DEVICE_TYPE_HOSTLEVEL="${E2E_NROP_DEVICE_TYPE_HOSTLEVEL:-example.com/hostlevelA}"
+	fi
+
 	echo "Running Serial, disruptive E2E Tests"
 	runcmd ${BIN_DIR}/e2e-nrop-serial.test \
 		--ginkgo.timeout="5h" \

@@ -32,7 +32,7 @@ oc exec -it numaresources-controller-manager-95dd55c6-k6428 -n openshift-numares
 
 Example output:
 ```
-{"active":["config","nonreg","hostlevel","resacct","cache","stall","rmsched","rtetols","overhead","wlplacement","unsched","nonrt","taint","nodelabel","byres","tmpol"]}
+{"active":["config","nonreg","hostlevel","hostleveldev","resacct","cache","stall","rmsched","rtetols","overhead","wlplacement","unsched","nonrt","taint","nodelabel","byres","tmpol"]}
 ```
 
 **Use case example: run tests for supported features only**
@@ -45,7 +45,7 @@ To use the helper tool perform the following:
 # curl -L -o mkginkgolabelfilter https://github.com/openshift-kni/numaresources-operator/releases/download/support-tools/mkginkgolabelfilter
 # chmod 755 mkginkgolabelfilter
 # ./mkginkgolabelfilter # This will wait to read the input which should be the output of the --inspect-features above
-{"active":["config","nonreg","hostlevel","resacct","cache","stall","rmsched","rtetols","overhead","wlplacement","unsched","nonrt","taint","nodelabel","byres","tmpol"]}
+{"active":["config","nonreg","hostlevel","hostleveldev","resacct","cache","stall","rmsched","rtetols","overhead","wlplacement","unsched","nonrt","taint","nodelabel","byres","tmpol"]}
 feature: containsAny {config,nonreg,hostlevel,resacct,cache,stall,rmsched,rtetols,overhead,wlplacement,unsched,nonrt,taint,nodelabel,byres,tmpol}
 ```
 
