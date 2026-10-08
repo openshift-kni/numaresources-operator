@@ -19,24 +19,12 @@ package uninstall
 import (
 	"context"
 
-	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	e2eclient "github.com/openshift-kni/numaresources-operator/test/utils/clients"
+	"github.com/openshift-kni/numaresources-operator/test/utils/configuration"
+	"github.com/openshift-kni/numaresources-operator/test/utils/deploy"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-
-	machineconfigv1 "github.com/openshift/machine-config-operator/pkg/apis/machineconfiguration.openshift.io/v1"
-
-	"github.com/k8stopologyawareschedwg/deployer/pkg/deployer/platform"
-
-	nropmcp "github.com/openshift-kni/numaresources-operator/internal/machineconfigpools"
-	"github.com/openshift-kni/numaresources-operator/pkg/objectnames"
-
-	e2eclient "github.com/openshift-kni/numaresources-operator/test/utils/clients"
-	"github.com/openshift-kni/numaresources-operator/test/utils/configuration"
-	"github.com/openshift-kni/numaresources-operator/test/utils/objects"
-	e2epause "github.com/openshift-kni/numaresources-operator/test/utils/objects/pause"
 )
 
 var _ = Describe("[Uninstall] clusterCleanup", Serial, func() {
@@ -53,71 +41,15 @@ var _ = Describe("[Uninstall] clusterCleanup", Serial, func() {
 	})
 
 	Context("with a running cluster with all the components", func() {
-		It("should delete all components after NRO deletion", func() {
-			By("deleting the NRO object")
-			// since we are getting an existing object, we don't need the real labels here
-			nroObj := objects.TestNRO(objects.NROWithMCPSelector(objects.EmptyMatchLabels()))
-			By("deleting the KC object")
-			kcObj, err := objects.TestKC(objects.EmptyMatchLabels())
-			Expect(err).To(Not(HaveOccurred()))
+		It("should delete all components after NRO deletion", func(ctx context.Context) {
+			deployer := deploy.NewForPlatform(configuration.Plat)
+			Expect(deployer).ToNot(BeNil(), "unsupported platform %q", configuration.Plat)
 
-			// failed to get the NRO object, nothing else we can do
-			if err := e2eclient.Client.Get(context.TODO(), client.ObjectKeyFromObject(nroObj), nroObj); err != nil {
-				if !errors.IsNotFound(err) {
-					klog.Warningf("failed to get the NUMA resource operator %q: %v", nroObj.Name, err)
-				}
+			By("populating deployer state from existing cluster objects")
+			deployer.Deploy(ctx, configuration.MachineConfigPoolUpdateTimeout)
 
-				return
-			}
-
-			unpause, err := e2epause.MachineConfigPoolsByNodeGroups(nroObj.Spec.NodeGroups)
-			Expect(err).NotTo(HaveOccurred())
-
-			if err := e2eclient.Client.Delete(context.TODO(), nroObj); err != nil {
-				klog.Warningf("failed to delete the numaresourcesoperators %q", nroObj.Name)
-				return
-			}
-
-			if err := e2eclient.Client.Delete(context.TODO(), kcObj); err != nil && !errors.IsNotFound(err) {
-				klog.Warningf("failed to delete the kubeletconfigs %q", kcObj.Name)
-			}
-
-			timeout := configuration.MachineConfigPoolUpdateTimeout   // shortcut
-			interval := configuration.MachineConfigPoolUpdateInterval // shortcut
-			Eventually(unpause).WithTimeout(timeout).WithPolling(interval).Should(Succeed())
-
-			if configuration.Plat == platform.Kubernetes {
-				mcpObj := objects.TestMCP()
-				if err := e2eclient.Client.Delete(context.TODO(), mcpObj); err != nil {
-					klog.Warningf("failed to delete the machine config pool %q", mcpObj.Name)
-				}
-			}
-
-			if configuration.Plat == platform.OpenShift {
-				Eventually(func() bool {
-					mcps, err := nropmcp.GetListByNodeGroupsV1(context.TODO(), e2eclient.Client, nroObj.Spec.NodeGroups)
-					if err != nil {
-						klog.Warningf("failed to get machine config pools: %v", err)
-						return false
-					}
-
-					for _, mcp := range mcps {
-						mcName := objectnames.GetMachineConfigName(nroObj.Name, mcp.Name)
-						for _, s := range mcp.Status.Configuration.Source {
-							// the config is still existing under the machine config pool
-							if s.Name == mcName {
-								return false
-							}
-						}
-
-						if machineconfigv1.IsMachineConfigPoolConditionFalse(mcp.Status.Conditions, machineconfigv1.MachineConfigPoolUpdated) {
-							return false
-						}
-					}
-
-					return true
-				}).WithTimeout(configuration.MachineConfigPoolUpdateTimeout).WithPolling(configuration.MachineConfigPoolUpdateInterval).Should(BeTrue())
-			}
+			By("tearing down all components")
+			deployer.Teardown(ctx, configuration.MachineConfigPoolUpdateTimeout)
 		})
 	})
 })
