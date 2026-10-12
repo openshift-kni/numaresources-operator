@@ -76,6 +76,7 @@ var _ = Describe("[Install]", Serial, Ordered, func() {
 		Expect(e2eclient.ClientsEnabled).To(BeTrue(), "failed to create runtime-controller client")
 		applyWorkarounds([]workarounds.Interface{workarounds.ForPrometheus()})
 		deployer = deploy.NewForPlatform(configuration.Plat)
+		Expect(deployer).ToNot(BeNil(), "unsupported platform %q", configuration.Plat)
 		nroObj = deployer.Deploy(context.TODO(), configuration.MachineConfigPoolUpdateTimeout)
 	})
 
