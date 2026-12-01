@@ -21,9 +21,9 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/manifests"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/options"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/platform"
+	"github.com/openshift-kni/numaresources-operator/internal/manifests"
+	"github.com/openshift-kni/numaresources-operator/internal/options"
+	"github.com/openshift-kni/numaresources-operator/internal/platform"
 )
 
 type Manifests struct {

@@ -28,13 +28,13 @@ import (
 	machineconfigv1 "github.com/openshift/api/machineconfiguration/v1"
 	securityv1 "github.com/openshift/api/security/v1"
 
-	selinuxassets "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/assets/selinux"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/manifests"
-	ocpupdate "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/objectupdate/ocp"
-	rbacupdate "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/objectupdate/rbac"
-	rteupdate "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/objectupdate/rte"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/options"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/platform"
+	selinuxassets "github.com/openshift-kni/numaresources-operator/internal/assets/selinux"
+	"github.com/openshift-kni/numaresources-operator/internal/manifests"
+	"github.com/openshift-kni/numaresources-operator/internal/options"
+	"github.com/openshift-kni/numaresources-operator/internal/platform"
+	ocpupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate/ocp"
+	rbacupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate/rbac"
+	rteupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate/rte"
 )
 
 const (

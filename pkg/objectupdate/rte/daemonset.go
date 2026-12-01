@@ -24,13 +24,12 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
-	selinuxassets "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/assets/selinux"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/flagcodec"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/images"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/manifests"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/objectupdate"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/options"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/platform"
+	"github.com/openshift-kni/numaresources-operator/internal/assets/selinux"
+	"github.com/openshift-kni/numaresources-operator/internal/flagcodec"
+	"github.com/openshift-kni/numaresources-operator/internal/options"
+	"github.com/openshift-kni/numaresources-operator/internal/platform"
+	"github.com/openshift-kni/numaresources-operator/pkg/images"
+	nroobjupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate"
 )
 
 const (
@@ -56,7 +55,7 @@ const (
 	sccAnnotation                = "openshift.io/required-scc"
 )
 
-func ContainerConfig(podSpec *corev1.PodSpec, cnt *corev1.Container, configMapName string) {
+func containerConfig(podSpec *corev1.PodSpec, cnt *corev1.Container, configMapName string) {
 	cnt.VolumeMounts = append(cnt.VolumeMounts,
 		corev1.VolumeMount{
 			Name:      rteConfigMountName,
@@ -86,7 +85,7 @@ func DaemonSet(ds *appsv1.DaemonSet, plat platform.Platform, configMapName strin
 		podSpec.NodeSelector = opts.NodeSelector.MatchLabels
 	}
 
-	cntSpec := objectupdate.FindContainerByName(ds.Spec.Template.Spec.Containers, manifests.ContainerNameRTE)
+	cntSpec := nroobjupdate.FindContainerByName(ds.Spec.Template.Spec.Containers, MainContainerName)
 	if cntSpec == nil {
 		return // should never happen
 	}
@@ -100,7 +99,7 @@ type SecurityContextOptions struct {
 }
 
 func SecurityContextWithOpts(ds *appsv1.DaemonSet, opts SecurityContextOptions) {
-	cntSpec := objectupdate.FindContainerByName(ds.Spec.Template.Spec.Containers, manifests.ContainerNameRTE)
+	cntSpec := nroobjupdate.FindContainerByName(ds.Spec.Template.Spec.Containers, MainContainerName)
 	if cntSpec == nil {
 		return // should never happen
 	}
@@ -119,7 +118,7 @@ func securityContextForContainer(podTmpl *corev1.PodTemplateSpec, cntSpec *corev
 	}
 	cntSpec.SecurityContext.SELinuxOptions = &corev1.SELinuxOptions{
 		Type:  opts.SELinuxContextType,
-		Level: selinuxassets.RTEContextLevel,
+		Level: selinux.RTEContextLevel,
 	}
 	// optional settings
 	if opts.SecurityContextName != "" {
@@ -143,7 +142,7 @@ func daemonSetContainerConfig(podSpec *corev1.PodSpec, cntSpec *corev1.Container
 	}
 
 	if configMapName != "" {
-		ContainerConfig(podSpec, cntSpec, configMapName)
+		containerConfig(podSpec, cntSpec, configMapName)
 	}
 
 	var rtePodVolumes []corev1.Volume
@@ -208,7 +207,7 @@ func daemonSetContainerConfig(podSpec *corev1.PodSpec, cntSpec *corev1.Container
 }
 
 func metricsPortForContainer(cntSpec *corev1.Container, portNum int) {
-	env := objectupdate.FindContainerEnvVarByName(cntSpec.Env, metricsPortEnvVarName)
+	env := nroobjupdate.FindContainerEnvVarByName(cntSpec.Env, metricsPortEnvVarName)
 	if env != nil {
 		env.Value = strconv.Itoa(portNum)
 	} else {
@@ -218,7 +217,7 @@ func metricsPortForContainer(cntSpec *corev1.Container, portNum int) {
 		})
 	}
 
-	cp := objectupdate.FindContainerPortByName(cntSpec.Ports, metricsPortContainerPortName)
+	cp := nroobjupdate.FindContainerPortByName(cntSpec.Ports, metricsPortContainerPortName)
 	if cp != nil {
 		cp.ContainerPort = int32(portNum)
 	} else {

@@ -23,7 +23,7 @@ import (
 
 	"github.com/k8stopologyawareschedwg/deployer/pkg/deployer"
 
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/platform"
+	"github.com/openshift-kni/numaresources-operator/internal/platform"
 )
 
 func FindPlatform(ctx context.Context, userSupplied platform.Platform) (PlatformInfo, string, error) {
