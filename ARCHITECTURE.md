@@ -39,11 +39,13 @@ manage pods like the main scheduler; everything else is namespaced to minimize p
 
 ### building blocks
 
-The operator is built on top of two main community-based projects: [the deployer toolkit](https://github.com/k8stopologyawareschedwg/deployer)
+The operator builds on code originating from two main community-based projects: [the deployer toolkit](https://github.com/k8stopologyawareschedwg/deployer)
 and [the resource topology exporter](https://github.com/k8stopologyawareschedwg/resource-topology-exporter).
 
 The deployer toolkit provides functionalities to process the YAML manifests (or their golang object representation) to install all the components
-in the NUMA-aware stack. It's the core on which the operator builds on, adding operator-specific customizations.
+in the NUMA-aware stack. It's the core on which the operator builds on, adding operator-specific customizations. It is no longer consumed as an
+external module: the parts the operator needs have been internalized under `internal/` (for example `internal/manifests`, `internal/platform`, and
+`internal/clientutil`), where they are maintained alongside the rest of the operator code.
 
 The resource-topology-exporter is vendored to enable the "bundled operand" pattern (see below). The operand reuses most of the RTE code, just
 replacing the main entry point.

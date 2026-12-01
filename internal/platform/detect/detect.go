@@ -30,10 +30,8 @@ import (
 
 	ocpconfigv1 "github.com/openshift/api/config/v1"
 
-	"github.com/k8stopologyawareschedwg/deployer/pkg/clientutil"
-	"github.com/k8stopologyawareschedwg/deployer/pkg/clientutil/nodes"
-	"github.com/k8stopologyawareschedwg/deployer/pkg/deployer"
-
+	"github.com/openshift-kni/numaresources-operator/internal/clientutil"
+	"github.com/openshift-kni/numaresources-operator/internal/clientutil/nodes"
 	"github.com/openshift-kni/numaresources-operator/internal/platform"
 )
 
@@ -63,7 +61,7 @@ func Version(ctx context.Context, plat platform.Platform) (platform.Version, err
 // TODO: we need to wait for the client-go to be fixed to accept a context
 func KubernetesVersion(ctx context.Context) (platform.Version, error) {
 	env := platform.Environment{
-		Environment: deployer.Environment{
+		Environment: clientutil.Environment{
 			Ctx: context.Background(),
 			Log: logr.Discard(), // TODO
 		},
@@ -77,7 +75,7 @@ func KubernetesVersion(ctx context.Context) (platform.Version, error) {
 
 func OpenshiftVersion(ctx context.Context) (platform.Version, error) {
 	env := platform.Environment{
-		Environment: deployer.Environment{
+		Environment: clientutil.Environment{
 			Ctx: context.Background(),
 			Log: logr.Discard(), // TODO
 		},
@@ -91,7 +89,7 @@ func OpenshiftVersion(ctx context.Context) (platform.Version, error) {
 
 // ControlPlaneFromLister is deprecated, use ControlPlaneFromEnv instead
 func ControlPlaneFromLister(ctx context.Context, cli client.Client) (ControlPlaneInfo, error) {
-	env := deployer.Environment{
+	env := clientutil.Environment{
 		Ctx: ctx,
 		Cli: cli,
 		Log: logr.Discard(), // TODO
@@ -99,7 +97,7 @@ func ControlPlaneFromLister(ctx context.Context, cli client.Client) (ControlPlan
 	return ControlPlaneFromEnv(&env)
 }
 
-func ControlPlaneFromEnv(env *deployer.Environment) (ControlPlaneInfo, error) {
+func ControlPlaneFromEnv(env *clientutil.Environment) (ControlPlaneInfo, error) {
 	info := ControlPlaneInfo{}
 	nodes, err := nodes.GetControlPlane(env)
 	if err != nil {
@@ -127,7 +125,7 @@ func PlatformFromLister(ctx context.Context, cvLister platform.ClusterVersionsLi
 // PlatformFromClients is deprecated, use PlatformFromEnv instead
 func PlatformFromClients(ctx context.Context, cvLister platform.ClusterVersionsLister, infraGetter platform.InfrastructuresGetter) (platform.Platform, error) {
 	env := platform.Environment{
-		Environment: deployer.Environment{
+		Environment: clientutil.Environment{
 			Ctx: ctx,
 			Log: logr.Discard(), // TODO
 		},
@@ -187,7 +185,7 @@ func OpenshiftVersionFromEnv(env *platform.Environment) (platform.Version, error
 // KubernetesVersionFromDiscovery is deprecated, use KubernetesVersionFromEnv instead
 func KubernetesVersionFromDiscovery(ctx context.Context, cli discovery.ServerVersionInterface) (platform.Version, error) {
 	env := platform.Environment{
-		Environment: deployer.Environment{
+		Environment: clientutil.Environment{
 			Ctx: ctx,
 			Log: logr.Discard(), // TODO
 		},
@@ -199,7 +197,7 @@ func KubernetesVersionFromDiscovery(ctx context.Context, cli discovery.ServerVer
 // OpenshiftVersionFromDiscovery is deprecated, use OpenshiftVersionFromEnv instead
 func OpenshiftVersionFromGetter(ctx context.Context, coGetter platform.ClusterOperatorsGetter) (platform.Version, error) {
 	env := platform.Environment{
-		Environment: deployer.Environment{
+		Environment: clientutil.Environment{
 			Ctx: ctx,
 			Log: logr.Discard(), // TODO
 		},

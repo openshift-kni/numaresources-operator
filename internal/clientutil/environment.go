@@ -14,7 +14,7 @@
  * Copyright 2021 Red Hat, Inc.
  */
 
-package deployer
+package clientutil
 
 import (
 	"context"
@@ -22,8 +22,6 @@ import (
 	"github.com/go-logr/logr"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/k8stopologyawareschedwg/deployer/pkg/clientutil"
 )
 
 type Environment struct {
@@ -36,7 +34,7 @@ func (env *Environment) EnsureClient() error {
 	if env.Cli != nil {
 		return nil // nothing to do!
 	}
-	cli, err := clientutil.New()
+	cli, err := New()
 	if err != nil {
 		return err
 	}

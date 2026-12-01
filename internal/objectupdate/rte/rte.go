@@ -26,11 +26,11 @@ import (
 
 	selinuxassets "github.com/openshift-kni/numaresources-operator/internal/assets/selinux"
 	"github.com/openshift-kni/numaresources-operator/internal/flagcodec"
-	"github.com/openshift-kni/numaresources-operator/pkg/images"
 	"github.com/openshift-kni/numaresources-operator/internal/manifests"
-	"github.com/openshift-kni/numaresources-operator/pkg/objectupdate"
 	"github.com/openshift-kni/numaresources-operator/internal/options"
 	"github.com/openshift-kni/numaresources-operator/internal/platform"
+	"github.com/openshift-kni/numaresources-operator/pkg/images"
+	"github.com/openshift-kni/numaresources-operator/pkg/objectupdate"
 )
 
 const (

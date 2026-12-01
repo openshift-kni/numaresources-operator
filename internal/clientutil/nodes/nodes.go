@@ -24,7 +24,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/k8stopologyawareschedwg/deployer/pkg/deployer"
+	"github.com/openshift-kni/numaresources-operator/internal/clientutil"
 )
 
 const (
@@ -37,16 +37,16 @@ const (
 	LabelRole = "node-role.kubernetes.io"
 )
 
-func GetControlPlane(env *deployer.Environment) ([]corev1.Node, error) {
+func GetControlPlane(env *clientutil.Environment) ([]corev1.Node, error) {
 	return GetByRole(env, RoleControlPlane)
 }
 
-func GetWorkers(env *deployer.Environment) ([]corev1.Node, error) {
+func GetWorkers(env *clientutil.Environment) ([]corev1.Node, error) {
 	return GetByRole(env, RoleWorker)
 }
 
 // GetByRole returns all nodes with the specified role
-func GetByRole(env *deployer.Environment, role string) ([]corev1.Node, error) {
+func GetByRole(env *clientutil.Environment, role string) ([]corev1.Node, error) {
 	selector, err := labels.Parse(fmt.Sprintf("%s/%s=", LabelRole, role))
 	if err != nil {
 		return nil, err
@@ -55,7 +55,7 @@ func GetByRole(env *deployer.Environment, role string) ([]corev1.Node, error) {
 }
 
 // GetBySelector returns all nodes with the specified selector
-func GetBySelector(env *deployer.Environment, selector labels.Selector) ([]corev1.Node, error) {
+func GetBySelector(env *clientutil.Environment, selector labels.Selector) ([]corev1.Node, error) {
 	nodes := &corev1.NodeList{}
 	if err := env.Cli.List(env.Ctx, nodes, &client.ListOptions{LabelSelector: selector}); err != nil {
 		return nil, err
