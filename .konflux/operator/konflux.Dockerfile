@@ -10,7 +10,7 @@ ENV GOTAGS="strictfipsruntime"
 # Build
 RUN make binary-all
 
-FROM registry.access.redhat.com/ubi9/ubi-minimal:latest@sha256:6b3eee1cd23c2a045648e963546a733110a5d53f190bce03157eff172d633892
+FROM registry.access.redhat.com/ubi9/ubi-minimal:latest@sha256:5b61e076a4f213441175e0b7b48f4c0ddd574760d78fddb098c426e0417d1fe3
 
 ARG OPENSHIFT_VERSION
 
