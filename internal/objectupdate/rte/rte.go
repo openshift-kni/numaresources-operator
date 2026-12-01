@@ -24,13 +24,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
-	selinuxassets "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/assets/selinux"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/flagcodec"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/images"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/manifests"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/objectupdate"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/options"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/platform"
+	selinuxassets "github.com/openshift-kni/numaresources-operator/internal/assets/selinux"
+	"github.com/openshift-kni/numaresources-operator/internal/flagcodec"
+	"github.com/openshift-kni/numaresources-operator/pkg/images"
+	"github.com/openshift-kni/numaresources-operator/internal/manifests"
+	"github.com/openshift-kni/numaresources-operator/pkg/objectupdate"
+	"github.com/openshift-kni/numaresources-operator/internal/options"
+	"github.com/openshift-kni/numaresources-operator/internal/platform"
 )
 
 const (

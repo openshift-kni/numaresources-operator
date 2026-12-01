@@ -39,9 +39,9 @@ import (
 	machineconfigv1 "github.com/openshift/api/machineconfiguration/v1"
 	securityv1 "github.com/openshift/api/security/v1"
 
-	rteassets "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/assets/rte"
-	selinuxassets "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/assets/selinux"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/platform"
+	rteassets "github.com/openshift-kni/numaresources-operator/internal/assets/rte"
+	selinuxassets "github.com/openshift-kni/numaresources-operator/internal/assets/selinux"
+	"github.com/openshift-kni/numaresources-operator/internal/platform"
 )
 
 const (

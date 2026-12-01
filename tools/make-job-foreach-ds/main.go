@@ -42,7 +42,7 @@ import (
 	securityv1 "github.com/openshift/api/security/v1"
 
 	nropv1 "github.com/openshift-kni/numaresources-operator/api/v1"
-	k8swgobjupdate "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/objectupdate"
+	k8swgobjupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate"
 	"github.com/openshift-kni/numaresources-operator/pkg/objectnames"
 	rteupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate/rte"
 )
