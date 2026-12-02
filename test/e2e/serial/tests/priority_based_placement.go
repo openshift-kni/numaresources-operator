@@ -40,6 +40,7 @@ import (
 	nropv1 "github.com/openshift-kni/numaresources-operator/api/v1"
 	intbaseload "github.com/openshift-kni/numaresources-operator/internal/baseload"
 	intnrt "github.com/openshift-kni/numaresources-operator/internal/noderesourcetopology"
+	e2ereslist "github.com/openshift-kni/numaresources-operator/internal/resourcelist"
 	"github.com/openshift-kni/numaresources-operator/internal/wait"
 	"github.com/openshift-kni/numaresources-operator/pkg/status"
 	numacellapi "github.com/openshift-kni/numaresources-operator/test/deviceplugin/pkg/numacell/api"
@@ -58,6 +59,7 @@ const (
 	customLowPriorityClassName          = "e2e-preemption-low"
 	customMediumPriorityClassName       = "e2e-preemption-medium"
 	customHighPriorityClassName         = "e2e-preemption-high"
+	customNeverPriorityClassName        = "e2e-preemption-never"
 
 	// TODO: This is a temporary workaround to avoid flakiness because NRT-cache resources availability updates does not trigger the rescheduling for
 	// pending pods like node-level events, see https://redhat.atlassian.net/browse/OCPBUGS-123706. Once the bug is addressed, a 5 minutes timeout should be enough.
@@ -93,11 +95,17 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 			ObjectMeta: metav1.ObjectMeta{Name: customHighPriorityClassName},
 			Value:      300,
 		})).To(Succeed(), "cannot create high priority class %q", customHighPriorityClassName)
+
+		Expect(fxt.Client.Create(ctx, &schedulingv1.PriorityClass{
+			ObjectMeta:       metav1.ObjectMeta{Name: customNeverPriorityClassName},
+			Value:            300,
+			PreemptionPolicy: ptr.To(corev1.PreemptNever),
+		})).To(Succeed(), "cannot create never-preempt priority class %q", customNeverPriorityClassName)
 	})
 
 	AfterEach(func(ctx context.Context) {
 		By("deleting custom priority classes")
-		for _, pcName := range []string{customLowPriorityClassName, customMediumPriorityClassName, customHighPriorityClassName} {
+		for _, pcName := range []string{customLowPriorityClassName, customMediumPriorityClassName, customHighPriorityClassName, customNeverPriorityClassName} {
 			if pcName == "" {
 				continue
 			}
@@ -121,11 +129,11 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 
 			if initialNroSchedObj.Spec.PreemptionMode == nil || *initialNroSchedObj.Spec.PreemptionMode != nropv1.PreemptionEnabled {
 				By("setting preemption mode to Enabled")
-				setPreemptionMode(ctx, fxt, nroSchedKey, ptr.To(nropv1.PreemptionEnabled))
 				DeferCleanup(func(ctxA context.Context) {
 					By("reverting preemption mode")
 					setPreemptionMode(ctxA, fxt, nroSchedKey, initialNroSchedObj.Spec.PreemptionMode)
 				})
+				setPreemptionMode(ctx, fxt, nroSchedKey, ptr.To(nropv1.PreemptionEnabled))
 			}
 		})
 
@@ -133,6 +141,7 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 			var (
 				targetNodeName string
 				nrtCandidates  []nrtv1alpha2.NodeResourceTopology
+				nrtInfo        *nrtv1alpha2.NodeResourceTopology
 			)
 			type testCase struct {
 				fillerPodPriorityClassName string
@@ -190,6 +199,10 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 					cordonedNodeNames = append(cordonedNodeNames, node.Name)
 					klog.InfoS("cordoned node", "nodeName", node.Name)
 				}
+
+				var err error
+				nrtInfo, err = e2enrt.FindFromList(nrtList.Items, targetNodeName)
+				Expect(err).ToNot(HaveOccurred())
 			})
 
 			DescribeTable(
@@ -579,6 +592,17 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 					}
 				})
 			})
+			It("[test_id:90166] should stay pending when preemptionPolicy is Never", Label(label.Tier2), func(ctx context.Context) {
+				fillers := saturateTargetNodeZones(ctx, fxt, nrtList.Items, targetNodeName, customLowPriorityClassName)
+				zone := nrtInfo.Zones[0]
+				fillerCPU := fillers[0].Spec.Containers[0].Resources.Limits[corev1.ResourceCPU]
+				waitZoneCPUConsumed(ctx, fxt, targetNodeName, zone, fillerCPU, 1)
+				preemptorCPU := cpuForPreemption(ctx, fxt, targetNodeName, zone.Name, fillerCPU, 1)
+				preemptor := createPinnedPreemptor(ctx, fxt, "never-preemptor",
+					customNeverPriorityClassName, targetNodeName, zone.Name, preemptorCPU)
+				expectNoPreemption(ctx, fxt.Client, preemptor, fillers, "preemptionPolicy=Never")
+			})
+
 		})
 	})
 })
@@ -668,4 +692,145 @@ func getNamesToUIDs(ctx context.Context, cli client.Client, pods []*corev1.Pod) 
 		uids[key.Name] = podObj.UID
 	}
 	return uids
+}
+
+func expectNoPreemption(ctx context.Context, cli client.Client, testPod *corev1.Pod, fillerPods []*corev1.Pod, unschedMsg string) {
+	GinkgoHelper()
+
+	klog.InfoS("verifying test pod remains pending and fillers remain running", "namespace", testPod.Namespace, "name", testPod.Name)
+	Consistently(ctx, func(g Gomega) {
+		g.Expect(cli.Get(ctx, client.ObjectKey{Namespace: testPod.Namespace, Name: testPod.Name}, testPod)).To(Succeed())
+		g.Expect(testPod.Status.Phase).To(Equal(corev1.PodPending), "pod %s/%s is not pending", testPod.Namespace, testPod.Name)
+		for _, filler := range fillerPods {
+			pod := &corev1.Pod{}
+			g.Expect(cli.Get(ctx, client.ObjectKeyFromObject(filler), pod)).To(Succeed())
+			g.Expect(pod.UID).To(Equal(filler.UID), "filler pod %s must not be replaced", filler.Name)
+			g.Expect(pod.DeletionTimestamp).To(BeNil(), "filler pod %s must not be deleted", filler.Name)
+			g.Expect(pod.Status.Phase).To(Equal(corev1.PodRunning), "filler pod %s must remain running", filler.Name)
+		}
+	}).WithTimeout(2 * time.Minute).WithPolling(10 * time.Second).Should(Succeed())
+	var scheduled *corev1.PodCondition
+	for i := range testPod.Status.Conditions {
+		c := &testPod.Status.Conditions[i]
+		if c.Type == corev1.PodScheduled {
+			scheduled = c
+			break
+		}
+	}
+	Expect(scheduled).ToNot(BeNil(), "pod %s/%s missing PodScheduled condition: %+v", testPod.Namespace, testPod.Name, testPod.Status.Conditions)
+	Expect(scheduled.Status).To(Equal(corev1.ConditionFalse))
+	Expect(scheduled.Reason).To(Equal("Unschedulable"))
+	if unschedMsg != "" {
+		Expect(scheduled.Message).To(ContainSubstring(unschedMsg))
+	}
+}
+
+func saturateTargetNodeZones(ctx context.Context, fxt *e2efixture.Fixture, nrtItems []nrtv1alpha2.NodeResourceTopology, targetNodeName, prioClass string) []*corev1.Pod {
+	GinkgoHelper()
+	nrtInfo, err := e2enrt.FindFromList(nrtItems, targetNodeName)
+	Expect(err).ToNot(HaveOccurred(), "no NRT data for target node %q", targetNodeName)
+	baseload, err := intbaseload.ForNode(fxt.Client, ctx, targetNodeName)
+	Expect(err).ToNot(HaveOccurred(), "cannot get base load for %q", targetNodeName)
+
+	var fillerPods []*corev1.Pod
+	for _, zone := range nrtInfo.Zones {
+		fillerPods = append(fillerPods, createPinnedPaddingPod(ctx, fxt, targetNodeName, zone, baseload.Resources, "", prioClass))
+	}
+	Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, fillerPods)).To(BeEmpty())
+	e2efixture.MustSettleNRT(fxt)
+	return fillerPods
+}
+
+func createPinnedPaddingPod(ctx context.Context, fxt *e2efixture.Fixture, nodeName string, zone nrtv1alpha2.Zone, leave corev1.ResourceList, name, prioClass string) *corev1.Pod {
+	GinkgoHelper()
+	// Baseload may include devices from foreign pods on another zone.
+	// These fillers constrain CPU and memory; numacell supplies their zone affinity.
+	coreLeave := corev1.ResourceList{
+		corev1.ResourceCPU:    leave[corev1.ResourceCPU],
+		corev1.ResourceMemory: leave[corev1.ResourceMemory],
+	}
+	pad, err := makePaddingPod(fxt, fxt.Namespace.Name, nodeName, zone, coreLeave)
+	Expect(err).ToNot(HaveOccurred())
+	if name != "" {
+		pad.Name = name
+	}
+	pad.Spec.PriorityClassName = prioClass
+	pad.Spec.SchedulerName = serialconfig.Config.SchedulerName
+	pinned, err := pinPodTo(pad, nodeName, zone.Name)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(fxt.Client.Create(ctx, pinned)).To(Succeed())
+	return pinned
+}
+
+func newPreemptionPod(fxt *e2efixture.Fixture, name, priority, nodeName string, resources corev1.ResourceList) *corev1.Pod {
+	pod := objects.NewTestPodPause(fxt.Namespace.Name, name)
+	pod.Spec.SchedulerName = serialconfig.Config.SchedulerName
+	pod.Spec.PriorityClassName = priority
+	pod.Spec.NodeSelector = map[string]string{corev1.LabelHostname: nodeName}
+	pod.Spec.Containers[0].Resources = corev1.ResourceRequirements{Limits: resources.DeepCopy(), Requests: resources.DeepCopy()}
+	return pod
+}
+
+func createPinnedPreemptor(ctx context.Context, fxt *e2efixture.Fixture, name, prioClass, nodeName, zoneName string, cpu resource.Quantity) *corev1.Pod {
+	GinkgoHelper()
+	res := corev1.ResourceList{corev1.ResourceCPU: cpu.DeepCopy(), corev1.ResourceMemory: resource.MustParse("64Mi")}
+	e2efixture.By("creating preemptor %q (%s) pinned to node %q zone %q: %s", name, prioClass, nodeName, zoneName, e2ereslist.ToString(res))
+	preemptor := newPinnedPreemptionPod(fxt, name, prioClass, nodeName, zoneName, res)
+	Expect(fxt.Client.Create(ctx, preemptor)).To(Succeed())
+	return preemptor
+}
+
+func newPinnedPreemptionPod(fxt *e2efixture.Fixture, name, priority, nodeName, zoneName string, resources corev1.ResourceList) *corev1.Pod {
+	GinkgoHelper()
+	pod, err := pinPodTo(newPreemptionPod(fxt, name, priority, nodeName, resources), nodeName, zoneName)
+	Expect(err).ToNot(HaveOccurred())
+	return pod
+}
+
+func zoneResource(zone nrtv1alpha2.Zone, name string) resource.Quantity {
+	GinkgoHelper()
+	quantity, found := e2enrt.FindResourceAvailableByName(zone.Resources, name)
+	if name == string(corev1.ResourceCPU) || name == string(corev1.ResourceMemory) {
+		Expect(found).To(BeTrue(), "resource %s missing from zone %s", name, zone.Name)
+	}
+	return quantity.DeepCopy()
+}
+
+func zoneByName(zones []nrtv1alpha2.Zone, name string) (nrtv1alpha2.Zone, bool) {
+	for _, zone := range zones {
+		if zone.Name == name {
+			return zone, true
+		}
+	}
+	return nrtv1alpha2.Zone{}, false
+}
+
+func cpuForPreemption(ctx context.Context, fxt *e2efixture.Fixture, nodeName, zoneName string, perVictim resource.Quantity, victims int64) resource.Quantity {
+	GinkgoHelper()
+	nrt := &nrtv1alpha2.NodeResourceTopology{}
+	Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: nodeName}, nrt)).To(Succeed())
+	zone, found := zoneByName(nrt.Zones, zoneName)
+	Expect(found).To(BeTrue(), "zone %s missing from live NRT %s", zoneName, nodeName)
+	perVictimCores := perVictim.MilliValue() / 1000
+	Expect(perVictimCores).To(BeNumerically(">=", 1))
+	// Require one whole CPU beyond what fewer than the requested victims can free.
+	availableCPU := zoneResource(zone, string(corev1.ResourceCPU))
+	cores := availableCPU.MilliValue()/1000 + (victims-1)*perVictimCores + 1
+	return *resource.NewQuantity(cores, resource.DecimalSI)
+}
+
+func waitZoneCPUConsumed(ctx context.Context, fxt *e2efixture.Fixture, nodeName string, before nrtv1alpha2.Zone, per resource.Quantity, count int64) {
+	GinkgoHelper()
+	expected := zoneResource(before, string(corev1.ResourceCPU))
+	used := per.DeepCopy()
+	used.Mul(count)
+	expected.Sub(used)
+	Eventually(func(g Gomega) {
+		nrt := &nrtv1alpha2.NodeResourceTopology{}
+		g.Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: nodeName}, nrt)).To(Succeed())
+		zone, found := zoneByName(nrt.Zones, before.Name)
+		g.Expect(found).To(BeTrue())
+		available := zoneResource(zone, string(corev1.ResourceCPU))
+		g.Expect(available.Cmp(expected)).To(BeNumerically("<=", 0), "NRT must account for the filler CPUs")
+	}).WithTimeout(pendingTimeout).WithPolling(5 * time.Second).Should(Succeed())
 }
