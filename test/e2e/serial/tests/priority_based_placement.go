@@ -36,10 +36,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	nrtv1alpha2 "github.com/k8stopologyawareschedwg/noderesourcetopology-api/pkg/apis/topology/v1alpha2"
+	"github.com/k8stopologyawareschedwg/noderesourcetopology-api/pkg/apis/topology/v1alpha2/helper/attribute"
+	"github.com/k8stopologyawareschedwg/numaplacement"
 
 	nropv1 "github.com/openshift-kni/numaresources-operator/api/v1"
 	intbaseload "github.com/openshift-kni/numaresources-operator/internal/baseload"
 	intnrt "github.com/openshift-kni/numaresources-operator/internal/noderesourcetopology"
+	"github.com/openshift-kni/numaresources-operator/internal/podlist"
 	e2ereslist "github.com/openshift-kni/numaresources-operator/internal/resourcelist"
 	"github.com/openshift-kni/numaresources-operator/internal/wait"
 	"github.com/openshift-kni/numaresources-operator/pkg/status"
@@ -142,6 +145,7 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 				targetNodeName string
 				nrtCandidates  []nrtv1alpha2.NodeResourceTopology
 				nrtInfo        *nrtv1alpha2.NodeResourceTopology
+				baseload       intbaseload.Load
 			)
 			type testCase struct {
 				fillerPodPriorityClassName string
@@ -202,6 +206,8 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 
 				var err error
 				nrtInfo, err = e2enrt.FindFromList(nrtList.Items, targetNodeName)
+				Expect(err).ToNot(HaveOccurred())
+				baseload, err = intbaseload.ForNode(fxt.Client, ctx, targetNodeName)
 				Expect(err).ToNot(HaveOccurred())
 			})
 
@@ -603,6 +609,145 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 				expectNoPreemption(ctx, fxt.Client, preemptor, fillers, "preemptionPolicy=Never")
 			})
 
+			DescribeTable("preemption under CPU pressure", Label(label.Tier2), func(ctx context.Context, mixedPriority bool) {
+				zone := nrtInfo.Zones[0]
+				available := zoneResource(zone, string(corev1.ResourceCPU))
+				// Whole CPUs preserve Guaranteed QoS; retain at least one free CPU.
+				perCPU := *resource.NewQuantity((available.MilliValue()/1000-1)/4, resource.DecimalSI)
+				var lows, keepers []*corev1.Pod
+				for i := range 4 {
+					priority := customLowPriorityClassName
+					if mixedPriority && i == 3 {
+						priority = customHighPriorityClassName
+					}
+					res := corev1.ResourceList{corev1.ResourceCPU: perCPU, corev1.ResourceMemory: resource.MustParse("32Mi")}
+					pod := newPinnedPreemptionPod(fxt, fmt.Sprintf("filler-%d", i), priority, targetNodeName, zone.Name, res)
+					Expect(fxt.Client.Create(ctx, pod)).To(Succeed())
+					if priority == customLowPriorityClassName {
+						lows = append(lows, pod)
+					} else {
+						keepers = append(keepers, pod)
+					}
+				}
+				Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, append(lows, keepers...))).To(BeEmpty())
+				e2efixture.MustSettleNRT(fxt)
+				waitZoneCPUConsumed(ctx, fxt, targetNodeName, zone, perCPU, 4)
+				highCPU := cpuForPreemption(ctx, fxt, targetNodeName, zone.Name, perCPU, 2)
+				pad := createAndRunPinnedPaddingPod(ctx, fxt, targetNodeName, nrtInfo.Zones[1], baseload.Resources, "medium-filler", customMediumPriorityClassName)
+				keepers = append(keepers, pad)
+				filledNRT := &nrtv1alpha2.NodeResourceTopology{}
+				Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: targetNodeName}, filledNRT)).To(Succeed())
+				filledZone, found := zoneByName(filledNRT.Zones, zone.Name)
+				Expect(found).To(BeTrue())
+				filledCPU := zoneResource(filledZone, string(corev1.ResourceCPU))
+				high := createPinnedPreemptor(ctx, fxt, "high-preemptor", customHighPriorityClassName, targetNodeName, zone.Name, highCPU)
+				waitPreemptorRunning(ctx, fxt, high)
+				if mixedPriority {
+					By("verifying the scheduler deployment is healthy")
+					scheduler := &nropv1.NUMAResourcesScheduler{}
+					Expect(fxt.Client.Get(ctx, objects.NROSchedObjectKey(), scheduler)).To(Succeed())
+					deployment, err := podlist.With(fxt.Client).DeploymentByOwnerReference(ctx, scheduler.GetUID())
+					Expect(err).ToNot(HaveOccurred())
+					_, err = wait.With(fxt.Client).Interval(10*time.Second).Timeout(time.Minute).ForDeploymentComplete(ctx, deployment)
+					Expect(err).ToNot(HaveOccurred(), "scheduler deployment did not become ready")
+				}
+				evicted := 0
+				var survivors []*corev1.Pod
+				for _, low := range lows {
+					pod := &corev1.Pod{}
+					err := fxt.Client.Get(ctx, client.ObjectKeyFromObject(low), pod)
+					if apierrors.IsNotFound(err) {
+						evicted++
+						continue
+					}
+					Expect(err).ToNot(HaveOccurred())
+					if pod.DeletionTimestamp != nil {
+						evicted++
+						continue
+					}
+					survivors = append(survivors, low)
+				}
+				Expect(evicted).To(BeNumerically(">=", 2), "high-priority pod must evict multiple low-priority fillers")
+				for _, survivor := range survivors {
+					pod := &corev1.Pod{}
+					Expect(fxt.Client.Get(ctx, client.ObjectKeyFromObject(survivor), pod)).To(Succeed())
+					Expect(pod.UID).To(Equal(survivor.UID))
+					Expect(pod.DeletionTimestamp).To(BeNil())
+					Expect(pod.Status.Phase).To(Equal(corev1.PodRunning))
+				}
+				Consistently(ctx, func(g Gomega) {
+					for _, keeper := range keepers {
+						pod := &corev1.Pod{}
+						g.Expect(fxt.Client.Get(ctx, client.ObjectKeyFromObject(keeper), pod)).To(Succeed())
+						g.Expect(pod.Status.Phase).To(Equal(corev1.PodRunning), "filler %s must remain running", keeper.Name)
+						g.Expect(pod.DeletionTimestamp).To(BeNil(), "filler %s must not be evicted", keeper.Name)
+					}
+				}).WithTimeout(time.Minute).WithPolling(10 * time.Second).Should(Succeed())
+				expectedCPU := filledCPU.DeepCopy()
+				releasedCPU := perCPU.DeepCopy()
+				releasedCPU.Mul(int64(evicted))
+				expectedCPU.Add(releasedCPU)
+				expectedCPU.Sub(highCPU)
+				Eventually(ctx, func(g Gomega) {
+					nrt := &nrtv1alpha2.NodeResourceTopology{}
+					g.Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: targetNodeName}, nrt)).To(Succeed())
+					liveZone, found := zoneByName(nrt.Zones, zone.Name)
+					g.Expect(found).To(BeTrue())
+					liveCPU := zoneResource(liveZone, string(corev1.ResourceCPU))
+					g.Expect(liveCPU.Cmp(expectedCPU)).To(Equal(0), "NRT must reflect CPU released by the evicted fillers and used by the preemptor")
+				}).WithTimeout(pendingTimeout).WithPolling(5 * time.Second).Should(Succeed())
+			},
+				Entry("[test_id:90168] should preempt multiple low-priority fillers for one high-priority pod", false),
+				Entry("[test_id:90171] should preempt correctly under mixed-priority node pressure", true),
+			)
+
+			It("[test_id:90173] mixed-priority fillers vs medium-priority new workload", Label(label.Tier2), func(ctx context.Context) {
+				low := createAndRunPinnedPaddingPod(ctx, fxt, targetNodeName, nrtInfo.Zones[0], baseload.Resources, "low-filler", customLowPriorityClassName)
+				highFiller := createAndRunPinnedPaddingPod(ctx, fxt, targetNodeName, nrtInfo.Zones[1], baseload.Resources, "high-filler", customHighPriorityClassName)
+				medCPU := cpuForPreemption(ctx, fxt, targetNodeName, nrtInfo.Zones[0].Name, low.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU], 1)
+				med := createPinnedPreemptor(ctx, fxt, "medium-preemptor", customMediumPriorityClassName, targetNodeName, nrtInfo.Zones[0].Name, medCPU)
+				evictAndRunPreemptor(ctx, fxt, []*corev1.Pod{low}, 1, med)
+				failedPods, _ := wait.With(fxt.Client).Timeout(time.Second).ForPodsAllRunning(ctx, []*corev1.Pod{highFiller})
+				Expect(failedPods).To(BeEmpty(), "high-priority filler must remain running")
+			})
+
+			It("[test_id:90177] should handle cascading preemption across priority levels", Label(label.Tier2), func(ctx context.Context) {
+				e2efixture.By("cascading preemption on target node %q", targetNodeName)
+
+				zone0 := nrtInfo.Zones[0]
+				createAndRunPinnedPaddingPod(ctx, fxt, targetNodeName, nrtInfo.Zones[1], baseload.Resources, "high-keeper", customHighPriorityClassName)
+				low := createAndRunPinnedPaddingPod(ctx, fxt, targetNodeName, zone0, baseload.Resources, "low-filler", customLowPriorityClassName)
+				lowCPU := low.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU]
+
+				By("wave 1: medium preemptor takes the low filler's CPU on the same zone")
+				medCPU := cpuForPreemption(ctx, fxt, targetNodeName, zone0.Name, lowCPU, 1)
+				med := createPinnedPreemptor(ctx, fxt, "medium-preemptor", customMediumPriorityClassName, targetNodeName, zone0.Name, medCPU)
+				evictAndRunPreemptor(ctx, fxt, []*corev1.Pod{low}, 1, med)
+				e2efixture.MustSettleNRT(fxt)
+				By("verifying NUMA placement metadata and zone CPU accounting")
+				expectedCPU := zoneResource(zone0, string(corev1.ResourceCPU))
+				expectedCPU.Sub(medCPU)
+				Eventually(ctx, func(g Gomega) {
+					nrt := &nrtv1alpha2.NodeResourceTopology{}
+					g.Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: targetNodeName}, nrt)).To(Succeed())
+					metadata, found := attribute.Get(nrt.Attributes, numaplacement.AttributeMetadata)
+					g.Expect(found).To(BeTrue(), "NRT must report NUMA placement")
+					var placement numaplacement.Payload
+					g.Expect(numaplacement.UnpackMetadataInto(&placement, metadata.Value)).To(Succeed())
+					g.Expect(placement.Containers).To(BeNumerically(">=", 2), "NRT must report at least two containers")
+					liveZone, found := zoneByName(nrt.Zones, zone0.Name)
+					g.Expect(found).To(BeTrue())
+					liveCPU := zoneResource(liveZone, string(corev1.ResourceCPU))
+					g.Expect(liveCPU.Cmp(expectedCPU)).To(Equal(0), "NRT must account for the medium pod's CPU on %s", zone0.Name)
+				}).WithTimeout(pendingTimeout).WithPolling(5 * time.Second).Should(Succeed())
+
+				By("wave 2: high preemptor evicts the medium pod that now holds the zone")
+				medCPU = med.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU]
+				highCPU := cpuForPreemption(ctx, fxt, targetNodeName, zone0.Name, medCPU, 1)
+				high := createPinnedPreemptor(ctx, fxt, "high-preemptor", customHighPriorityClassName, targetNodeName, zone0.Name, highCPU)
+				evictAndRunPreemptor(ctx, fxt, []*corev1.Pod{med}, 1, high)
+			})
+
 		})
 	})
 })
@@ -771,6 +916,15 @@ func newPreemptionPod(fxt *e2efixture.Fixture, name, priority, nodeName string, 
 	return pod
 }
 
+func createAndRunPinnedPaddingPod(ctx context.Context, fxt *e2efixture.Fixture, nodeName string, zone nrtv1alpha2.Zone, leave corev1.ResourceList, name, prioClass string) *corev1.Pod {
+	GinkgoHelper()
+	pad := createPinnedPaddingPod(ctx, fxt, nodeName, zone, leave, name, prioClass)
+	Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, []*corev1.Pod{pad})).To(BeEmpty())
+	e2efixture.MustSettleNRT(fxt)
+	waitZoneCPUConsumed(ctx, fxt, nodeName, zone, pad.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU], 1)
+	return pad
+}
+
 func createPinnedPreemptor(ctx context.Context, fxt *e2efixture.Fixture, name, prioClass, nodeName, zoneName string, cpu resource.Quantity) *corev1.Pod {
 	GinkgoHelper()
 	res := corev1.ResourceList{corev1.ResourceCPU: cpu.DeepCopy(), corev1.ResourceMemory: resource.MustParse("64Mi")}
@@ -785,6 +939,21 @@ func newPinnedPreemptionPod(fxt *e2efixture.Fixture, name, priority, nodeName, z
 	pod, err := pinPodTo(newPreemptionPod(fxt, name, priority, nodeName, resources), nodeName, zoneName)
 	Expect(err).ToNot(HaveOccurred())
 	return pod
+}
+
+func waitPreemptorRunning(ctx context.Context, fxt *e2efixture.Fixture, pod *corev1.Pod) {
+	GinkgoHelper()
+	Eventually(ctx, func(g Gomega) {
+		updated := &corev1.Pod{}
+		g.Expect(fxt.Client.Get(ctx, client.ObjectKeyFromObject(pod), updated)).To(Succeed())
+		g.Expect(updated.Status.Phase).To(Equal(corev1.PodRunning))
+		g.Expect(updated.DeletionTimestamp).To(BeNil())
+		g.Expect(updated.Status.ContainerStatuses).To(HaveLen(len(updated.Spec.Containers)))
+		for _, status := range updated.Status.ContainerStatuses {
+			g.Expect(status.State.Running).ToNot(BeNil(), "container %s must be running", status.Name)
+			g.Expect(status.Ready).To(BeTrue(), "container %s must be ready", status.Name)
+		}
+	}).WithTimeout(pendingTimeout).WithPolling(5*time.Second).Should(Succeed(), "pod %s/%s did not become Running and ready", pod.Namespace, pod.Name)
 }
 
 func zoneResource(zone nrtv1alpha2.Zone, name string) resource.Quantity {
@@ -833,4 +1002,52 @@ func waitZoneCPUConsumed(ctx context.Context, fxt *e2efixture.Fixture, nodeName 
 		available := zoneResource(zone, string(corev1.ResourceCPU))
 		g.Expect(available.Cmp(expected)).To(BeNumerically("<=", 0), "NRT must account for the filler CPUs")
 	}).WithTimeout(pendingTimeout).WithPolling(5 * time.Second).Should(Succeed())
+}
+
+func evictAndRunPreemptor(ctx context.Context, fxt *e2efixture.Fixture, victims []*corev1.Pod, want int, preemptor *corev1.Pod) []*corev1.Pod {
+	GinkgoHelper()
+	e2efixture.By("waiting for %d victims to be evicted for %s", want, preemptor.Name)
+	evicted := sets.New[string]()
+	Eventually(ctx, func(g Gomega) {
+		evicted = sets.New[string]()
+		for _, victim := range victims {
+			pod := &corev1.Pod{}
+			err := fxt.Client.Get(ctx, client.ObjectKeyFromObject(victim), pod)
+			if apierrors.IsNotFound(err) {
+				evicted.Insert(victim.Name)
+				continue
+			}
+			g.Expect(err).ToNot(HaveOccurred())
+			if pod.DeletionTimestamp != nil {
+				evicted.Insert(victim.Name)
+			}
+		}
+		currentPreemptor := &corev1.Pod{}
+		err := fxt.Client.Get(ctx, client.ObjectKeyFromObject(preemptor), currentPreemptor)
+		g.Expect(err).ToNot(HaveOccurred())
+		var scheduled *corev1.PodCondition
+		for i := range currentPreemptor.Status.Conditions {
+			condition := &currentPreemptor.Status.Conditions[i]
+			if condition.Type == corev1.PodScheduled {
+				scheduled = condition
+				break
+			}
+		}
+		g.Expect(evicted.Len()).To(Equal(want), "unexpected victims: %v; preemptor phase=%s, scheduled condition=%+v", sets.List(evicted), currentPreemptor.Status.Phase, scheduled)
+	}).WithTimeout(pendingTimeout).WithPolling(10 * time.Second).Should(Succeed())
+	waitPreemptorRunning(ctx, fxt, preemptor)
+	var survivors []*corev1.Pod
+	for _, victim := range victims {
+		if !evicted.Has(victim.Name) {
+			survivors = append(survivors, victim)
+		}
+	}
+	for _, survivor := range survivors {
+		pod := &corev1.Pod{}
+		Expect(fxt.Client.Get(ctx, client.ObjectKeyFromObject(survivor), pod)).To(Succeed())
+		Expect(pod.UID).To(Equal(survivor.UID), "non-victim %s must not be replaced", survivor.Name)
+		Expect(pod.DeletionTimestamp).To(BeNil(), "non-victim %s must not be deleted", survivor.Name)
+		Expect(pod.Status.Phase).To(Equal(corev1.PodRunning), "non-victim %s must remain running", survivor.Name)
+	}
+	return survivors
 }
