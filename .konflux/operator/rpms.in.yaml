@@ -25,4 +25,4 @@ context:
   # can be combined with `image` and `containerfile`
   containerfile:
     file: konflux.Dockerfile
-    imagePattern: registry.access.redhat.com/ubi9/ubi-minimal
+    imagePattern: registry.redhat.io/ubi9/ubi-minimal-pqc
