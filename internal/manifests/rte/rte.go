@@ -218,7 +218,7 @@ func NewWithOptions(opts options.Render) (Manifests, error) {
 	mf := New(opts.Platform)
 
 	if opts.Platform == platform.OpenShift && opts.CustomSELinuxPolicy {
-		mf.MachineConfig, err = manifests.MachineConfig(opts.PlatformVersion, opts.EnableCRIHooks)
+		mf.MachineConfig, err = manifests.MachineConfig(opts.EnableCRIHooks)
 		if err != nil {
 			return mf, err
 		}

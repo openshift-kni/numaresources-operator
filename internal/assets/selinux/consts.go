@@ -16,6 +16,10 @@
 
 package selinux
 
+import (
+	_ "embed"
+)
+
 const (
 	RTEPolicyFileName           = "/etc/selinux/rte.cil"
 	RTEContextType              = "container_device_plugin_t"
@@ -23,3 +27,9 @@ const (
 	RTEContextLevel             = "s0"
 	RTEPolicyInstallServiceName = "rte-selinux-policy-install.service"
 )
+
+//go:embed selinuxinstall.service.template
+var InstallSystemdServiceTemplate []byte
+
+//go:embed rte.cil
+var Policy []byte

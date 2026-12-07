@@ -41,7 +41,6 @@ import (
 
 	rteassets "github.com/openshift-kni/numaresources-operator/internal/assets/rte"
 	selinuxassets "github.com/openshift-kni/numaresources-operator/internal/assets/selinux"
-	"github.com/openshift-kni/numaresources-operator/internal/platform"
 )
 
 const (
@@ -172,7 +171,7 @@ func DaemonSet(namespace string) (*appsv1.DaemonSet, error) {
 	return ds, nil
 }
 
-func MachineConfig(ver platform.Version, withCRIHooks bool) (*machineconfigv1.MachineConfig, error) {
+func MachineConfig(withCRIHooks bool) (*machineconfigv1.MachineConfig, error) {
 	obj, err := loadObject(filepath.Join("yaml", "machineconfig.yaml"))
 	if err != nil {
 		return nil, err
@@ -183,7 +182,7 @@ func MachineConfig(ver platform.Version, withCRIHooks bool) (*machineconfigv1.Ma
 		return nil, fmt.Errorf("unexpected type, got %t", obj)
 	}
 
-	ignitionConfig, err := makeIgnitionConfig(ver, withCRIHooks)
+	ignitionConfig, err := makeIgnitionConfig(withCRIHooks)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +215,7 @@ func NetworkPolicy(policyType, namespace string) (*networkingv1.NetworkPolicy, e
 	return np, nil
 }
 
-func makeIgnitionConfig(ver platform.Version, withCRIHooks bool) ([]byte, error) {
+func makeIgnitionConfig(withCRIHooks bool) ([]byte, error) {
 	var files []igntypes.File
 
 	if withCRIHooks {
@@ -245,12 +244,7 @@ func makeIgnitionConfig(ver platform.Version, withCRIHooks bool) ([]byte, error)
 	}
 
 	// we always need the SELinux policy
-	selinuxPolicy, err := selinuxassets.GetPolicy(ver)
-	if err != nil {
-		return nil, err
-	}
-
-	files = addFileToIgnitionConfig(files, selinuxPolicy, 0644, selinuxassets.RTEPolicyFileName)
+	files = addFileToIgnitionConfig(files, selinuxassets.Policy, 0644, selinuxassets.RTEPolicyFileName)
 
 	// and while we (always) need the SELinuc policy, we also need to make sure it's installed
 	systemdServiceContent, err := getTemplateContent(
