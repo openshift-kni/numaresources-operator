@@ -22,7 +22,11 @@ defaults:
 
 jobs:
   e2e-tools:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     env:
       LOG_DIR: /tmp/test_e2e_logs
       E2E_NAMESPACE_NAME: numaresources
