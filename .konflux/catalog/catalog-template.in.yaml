@@ -33,6 +33,10 @@ entries:
       - name: numaresources-operator.v4.21.5
         replaces: numaresources-operator.v4.21.4
         skipRange: '>=4.20.0 <4.21.5'
+      # v4.21.6
+      - name: numaresources-operator.v4.21.6
+        replaces: numaresources-operator.v4.21.5
+        skipRange: '>=4.20.0 <4.21.6'
     name: "4.21"
     package: numaresources-operator
     schema: olm.channel
@@ -60,6 +64,10 @@ entries:
       - name: numaresources-operator.v4.21.5
         replaces: numaresources-operator.v4.21.4
         skipRange: '>=4.20.0 <4.21.5'
+      # v4.21.6
+      - name: numaresources-operator.v4.21.6
+        replaces: numaresources-operator.v4.21.5
+        skipRange: '>=4.20.0 <4.21.6'
     name: stable
     package: numaresources-operator
     schema: olm.channel
@@ -79,6 +87,9 @@ entries:
   - image: registry.redhat.io/openshift4/numaresources-operator-bundle@sha256:2e8ade8182b617c18f1da39be8f98ad545d2d7cb596d423b7bde385896354e35
     schema: olm.bundle
     # v4.21.5 bundle
+  - image: registry.redhat.io/openshift4/numaresources-operator-bundle@sha256:796605f6253f01d034aa84f7c689055352298502851ddd2313abe882a0fd40b6
+    schema: olm.bundle
+    # v4.21.6 bundle
   # The url for this last entry is updated by telco5g-konflux/scripts/catalog/update-catalog-template.sh automatically
   - image: placeholder.will.be.updated.by.telco5g-konflux.scripts.catalog.update-catalog-template.sh
     schema: olm.bundle
