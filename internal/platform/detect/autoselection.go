@@ -21,14 +21,13 @@ import (
 
 	"github.com/go-logr/logr"
 
-	"github.com/k8stopologyawareschedwg/deployer/pkg/deployer"
-
+	"github.com/openshift-kni/numaresources-operator/internal/clientutil"
 	"github.com/openshift-kni/numaresources-operator/internal/platform"
 )
 
 func FindPlatform(ctx context.Context, userSupplied platform.Platform) (PlatformInfo, string, error) {
 	env := platform.Environment{
-		Environment: deployer.Environment{
+		Environment: clientutil.Environment{
 			Ctx: ctx,
 			Log: logr.Discard(),
 		},
@@ -41,7 +40,7 @@ func FindPlatform(ctx context.Context, userSupplied platform.Platform) (Platform
 
 func FindVersion(ctx context.Context, plat platform.Platform, userSupplied platform.Version) (VersionInfo, string, error) {
 	env := platform.Environment{
-		Environment: deployer.Environment{
+		Environment: clientutil.Environment{
 			Ctx: ctx,
 			Log: logr.Discard(),
 		},

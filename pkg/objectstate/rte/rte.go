@@ -32,11 +32,11 @@ import (
 
 	nropv1 "github.com/openshift-kni/numaresources-operator/api/v1"
 	nodegroupv1 "github.com/openshift-kni/numaresources-operator/api/v1/helper/nodegroup"
-	"github.com/openshift-kni/numaresources-operator/pkg/hash"
-	rtemetrics "github.com/openshift-kni/numaresources-operator/pkg/metrics/manifests/monitor"
 	selinuxassets "github.com/openshift-kni/numaresources-operator/internal/assets/selinux"
 	rtemanifests "github.com/openshift-kni/numaresources-operator/internal/manifests/rte"
 	"github.com/openshift-kni/numaresources-operator/internal/platform"
+	"github.com/openshift-kni/numaresources-operator/pkg/hash"
+	rtemetrics "github.com/openshift-kni/numaresources-operator/pkg/metrics/manifests/monitor"
 	"github.com/openshift-kni/numaresources-operator/pkg/objectstate"
 	"github.com/openshift-kni/numaresources-operator/pkg/objectstate/compare"
 	"github.com/openshift-kni/numaresources-operator/pkg/objectstate/merge"

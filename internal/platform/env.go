@@ -24,8 +24,7 @@ import (
 
 	ocpconfigv1 "github.com/openshift/api/config/v1"
 
-	"github.com/k8stopologyawareschedwg/deployer/pkg/clientutil"
-	"github.com/k8stopologyawareschedwg/deployer/pkg/deployer"
+	"github.com/openshift-kni/numaresources-operator/internal/clientutil"
 )
 
 type ClusterOperatorsGetter interface {
@@ -41,7 +40,7 @@ type ClusterVersionsLister interface {
 }
 
 type Environment struct {
-	deployer.Environment
+	clientutil.Environment
 	DiscCli     discovery.ServerVersionInterface
 	COGetter    ClusterOperatorsGetter
 	CVLister    ClusterVersionsLister
