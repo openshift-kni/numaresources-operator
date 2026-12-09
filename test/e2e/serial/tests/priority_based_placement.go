@@ -19,6 +19,7 @@ package tests
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -30,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	resourcehelper "k8s.io/component-helpers/resource"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
@@ -50,6 +52,7 @@ import (
 	"github.com/openshift-kni/numaresources-operator/test/e2e/label"
 	serialconfig "github.com/openshift-kni/numaresources-operator/test/e2e/serial/config"
 	e2efixture "github.com/openshift-kni/numaresources-operator/test/internal/fixture"
+	"github.com/openshift-kni/numaresources-operator/test/internal/images"
 	e2enrt "github.com/openshift-kni/numaresources-operator/test/internal/noderesourcetopologies"
 	"github.com/openshift-kni/numaresources-operator/test/internal/objects"
 
@@ -859,6 +862,268 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 				Expect(failedPods).To(BeEmpty(), "high-priority filler must remain running")
 			})
 
+			It("[test_id:90174] should preempt mixed-QoS fillers for multi-container pod", Label(label.Tier2, "tmscope:cnt"), func(ctx context.Context) {
+				scope, _ := attribute.Get(nrtInfo.Attributes, intnrt.TopologyManagerScopeAttribute)
+				if scope.Value != "container" {
+					e2efixture.Skipf(fxt, "mixed-QoS multi-container preemption requires container scope, found %q", scope.Value)
+				}
+
+				zone0ID, err := e2enrt.GetZoneIDFromName(nrtInfo.Zones[0].Name)
+				Expect(err).ToNot(HaveOccurred())
+				zone0Device := numacellapi.MakeResourceName(zone0ID)
+				zone0Devices := zoneResource(nrtInfo.Zones[0], string(zone0Device))
+
+				// Leave room for a filler that should survive the two required evictions.
+				survivorRes := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("64Mi")}
+				leave := baseload.Resources.DeepCopy()
+				e2ereslist.AddInPlace(leave, survivorRes)
+				gu := createPinnedPaddingPod(ctx, fxt, targetNodeName, nrtInfo.Zones[0], leave, "gu-filler", customLowPriorityClassName)
+				survivor := newPinnedPreemptionPod(fxt, "low-survivor", customLowPriorityClassName, targetNodeName, nrtInfo.Zones[0].Name, survivorRes)
+				Expect(fxt.Client.Create(ctx, survivor)).To(Succeed())
+
+				zoneID, err := e2enrt.GetZoneIDFromName(nrtInfo.Zones[1].Name)
+				Expect(err).ToNot(HaveOccurred())
+				device := numacellapi.MakeResourceName(zoneID)
+				deviceCount := zoneResource(nrtInfo.Zones[1], string(device))
+				Expect(deviceCount.Sign()).To(BeNumerically(">", 0), "numacell devices must be available on the second zone")
+				bu := objects.NewTestPodPauseMultiContainer(fxt.Namespace.Name, "bu-filler", int(deviceCount.Value()))
+				bu.Spec.SchedulerName = serialconfig.Config.SchedulerName
+				bu.Spec.PriorityClassName = customLowPriorityClassName
+				bu.Spec.NodeSelector = map[string]string{corev1.LabelHostname: targetNodeName}
+				// The numacell plugin allocates one device per container, so use one container per cell.
+				for i := range bu.Spec.Containers {
+					buRes := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("64Mi"), device: resource.MustParse("1")}
+					bu.Spec.Containers[i].Resources = corev1.ResourceRequirements{Limits: buRes.DeepCopy(), Requests: buRes.DeepCopy()}
+					delete(bu.Spec.Containers[i].Resources.Limits, corev1.ResourceMemory)
+				}
+
+				Expect(fxt.Client.Create(ctx, bu)).To(Succeed())
+				Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, []*corev1.Pod{gu, bu, survivor})).To(BeEmpty())
+				e2efixture.MustSettleNRT(fxt)
+				Expect(fxt.Client.Get(ctx, client.ObjectKeyFromObject(gu), gu)).To(Succeed())
+				Expect(gu.Status.QOSClass).To(Equal(corev1.PodQOSGuaranteed))
+				Expect(fxt.Client.Get(ctx, client.ObjectKeyFromObject(bu), bu)).To(Succeed())
+				Expect(bu.Status.QOSClass).To(Equal(corev1.PodQOSBurstable))
+
+				guCPU := gu.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU]
+				waitZoneCPUConsumed(ctx, fxt, targetNodeName, nrtInfo.Zones[0], guCPU, 1)
+				preemptorCPU := cpuForPreemption(ctx, fxt, targetNodeName, nrtInfo.Zones[0].Name, guCPU, 1)
+
+				cnt0 := gu.Spec.Containers[0].Resources.Limits.DeepCopy()
+				cnt0[corev1.ResourceCPU] = preemptorCPU
+				cnt1 := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("64Mi"), device: resource.MustParse("1")}
+				preemptor := objects.NewTestPodPauseMultiContainer(fxt.Namespace.Name, "multi-preemptor", 2)
+				preemptor.Spec.SchedulerName = serialconfig.Config.SchedulerName
+				preemptor.Spec.PriorityClassName = customHighPriorityClassName
+				preemptor.Spec.NodeSelector = map[string]string{corev1.LabelHostname: targetNodeName}
+				preemptor.Spec.Containers[0].Resources = corev1.ResourceRequirements{Limits: cnt0, Requests: cnt0}
+				preemptor.Spec.Containers[1].Resources = corev1.ResourceRequirements{Limits: cnt1, Requests: cnt1}
+				Expect(fxt.Client.Create(ctx, preemptor)).To(Succeed())
+				evictAndRunPreemptor(ctx, fxt, []*corev1.Pod{gu, bu}, 2, preemptor)
+				Consistently(ctx, func(g Gomega) {
+					pod := &corev1.Pod{}
+					g.Expect(fxt.Client.Get(ctx, client.ObjectKeyFromObject(survivor), pod)).To(Succeed())
+					g.Expect(pod.Status.Phase).To(Equal(corev1.PodRunning), "low-priority survivor must remain running")
+					g.Expect(pod.DeletionTimestamp).To(BeNil(), "low-priority survivor must not be evicted")
+				}).WithTimeout(time.Minute).WithPolling(10 * time.Second).Should(Succeed())
+
+				// Running containers must have received their requested zone-specific devices.
+				want0 := zone0Devices.DeepCopy()
+				want0.Sub(resource.MustParse("2")) // survivor and preemptor container 0
+				want1 := deviceCount.DeepCopy()
+				want1.Sub(resource.MustParse("1")) // preemptor container 1
+				Eventually(ctx, func(g Gomega) {
+					nrt := &nrtv1alpha2.NodeResourceTopology{}
+					g.Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: targetNodeName}, nrt)).To(Succeed())
+					zone0, found := zoneByName(nrt.Zones, nrtInfo.Zones[0].Name)
+					g.Expect(found).To(BeTrue())
+					zone1, found := zoneByName(nrt.Zones, nrtInfo.Zones[1].Name)
+					g.Expect(found).To(BeTrue())
+					got0 := zoneResource(zone0, string(zone0Device))
+					got1 := zoneResource(zone1, string(device))
+					g.Expect(got0.Cmp(want0)).To(Equal(0), "zone 0 numacell allocation")
+					g.Expect(got1.Cmp(want1)).To(Equal(0), "zone 1 numacell allocation")
+				}).WithTimeout(pendingTimeout).WithPolling(5 * time.Second).Should(Succeed())
+			})
+
+			It("[test_id:90546] with non-restartable init should not falsely evict victim", Label(label.Tier2), func(ctx context.Context) {
+				e2efixture.By("non-restartable init-container preemption on node %q", targetNodeName)
+				deviceName := e2efixture.GetDeviceType1Name()
+				if deviceName == "" {
+					e2efixture.Skipf(fxt, "E2E_NROP_DEVICE_TYPE_1 is not set")
+				}
+				e2efixture.By("using device resource %q", deviceName)
+				devAvail := zoneResource(nrtInfo.Zones[0], deviceName)
+				devAvail.Add(zoneResource(nrtInfo.Zones[1], deviceName))
+				if devAvail.Cmp(resource.MustParse("2")) < 0 {
+					e2efixture.Skipf(fxt, "need at least 2 %s on %s", deviceName, targetNodeName)
+				}
+
+				initRes := corev1.ResourceList{
+					corev1.ResourceCPU:              resource.MustParse("1"),
+					corev1.ResourceMemory:           resource.MustParse("32Mi"),
+					corev1.ResourceName(deviceName): resource.MustParse("1"),
+				}
+				app0 := corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("5"),
+					corev1.ResourceMemory: resource.MustParse("64Mi"),
+				}
+				app1 := corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("3"),
+					corev1.ResourceMemory: resource.MustParse("64Mi"),
+				}
+				low := objects.NewTestPodPauseMultiContainer(fxt.Namespace.Name, "low-init-victim", 2)
+				low.Spec.SchedulerName = serialconfig.Config.SchedulerName
+				low.Spec.PriorityClassName = customLowPriorityClassName
+				low.Spec.NodeSelector = map[string]string{corev1.LabelHostname: targetNodeName}
+				low.Spec.Containers[0].Resources = corev1.ResourceRequirements{Limits: app0, Requests: app0}
+				low.Spec.Containers[1].Resources = corev1.ResourceRequirements{Limits: app1, Requests: app1}
+				low.Spec.InitContainers = []corev1.Container{{
+					Name:      "init-device",
+					Image:     images.GetPauseImage(),
+					Resources: corev1.ResourceRequirements{Limits: initRes, Requests: initRes},
+					Command:   []string{"/bin/sleep", "1"},
+				}}
+				By("creating low-priority victim with init container requesting a device")
+				Expect(fxt.Client.Create(ctx, low)).To(Succeed())
+				Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, []*corev1.Pod{low})).To(BeEmpty())
+
+				By("verifying the init container completed successfully")
+				Expect(fxt.Client.Get(ctx, client.ObjectKeyFromObject(low), low)).To(Succeed())
+				Expect(low.Status.InitContainerStatuses).To(HaveLen(1))
+				Expect(low.Status.InitContainerStatuses[0].State.Terminated).ToNot(BeNil())
+				Expect(low.Status.InitContainerStatuses[0].State.Terminated.ExitCode).To(BeZero())
+
+				By("holding the remaining devices without preempting the init-container victim")
+				var holders []*corev1.Pod
+				nrtList := e2efixture.MustSettleNRT(fxt)
+				nrt, err := e2enrt.FindFromList(nrtList.Items, targetNodeName)
+				Expect(err).ToNot(HaveOccurred())
+				remaining := remainingNodeResource(ctx, fxt, targetNodeName, corev1.ResourceName(deviceName))
+				zones := slices.Clone(nrt.Zones)
+				slices.SortFunc(zones, func(a, b nrtv1alpha2.Zone) int {
+					aDevices := zoneResource(a, deviceName)
+					bDevices := zoneResource(b, deviceName)
+					return bDevices.Cmp(aDevices)
+				})
+				Expect(zones).To(HaveLen(2))
+				By("creating device holders one at a time and waiting for NRT to settle")
+				for i, zone := range zones {
+					count := remaining.DeepCopy()
+					if i == 0 {
+						count.Sub(zoneResource(zones[1], deviceName))
+					}
+					if count.Sign() <= 0 {
+						continue
+					}
+					available := zoneResource(zone, deviceName)
+					if count.Cmp(available) > 0 {
+						count = available
+					}
+					res := corev1.ResourceList{
+						corev1.ResourceCPU:              resource.MustParse("1"),
+						corev1.ResourceMemory:           resource.MustParse("64Mi"),
+						corev1.ResourceName(deviceName): count,
+					}
+					holder := newPreemptionPod(fxt, "device-holder-"+zone.Name, customNeverPriorityClassName, targetNodeName, res)
+					Expect(fxt.Client.Create(ctx, holder)).To(Succeed())
+					waitPreemptorRunning(ctx, fxt, holder)
+					e2efixture.MustSettleNRT(fxt)
+					holders = append(holders, holder)
+					remaining.Sub(count)
+				}
+				Expect(remaining.IsZero()).To(BeTrue(), "device holders must exhaust node-level device requests")
+				By("verifying a device is available in NRT despite the node-level reservation")
+				Eventually(ctx, func(g Gomega) {
+					current := &nrtv1alpha2.NodeResourceTopology{}
+					g.Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: targetNodeName}, current)).To(Succeed())
+					available := resource.MustParse("0")
+					for _, zone := range current.Zones {
+						available.Add(zoneResource(zone, deviceName))
+					}
+					g.Expect(available.CmpInt64(1)).To(BeNumerically(">=", 0), "completed init container must leave a device available")
+				}).WithTimeout(pendingTimeout).WithPolling(5 * time.Second).Should(Succeed())
+
+				medRes := corev1.ResourceList{
+					corev1.ResourceCPU:              resource.MustParse("3"),
+					corev1.ResourceMemory:           resource.MustParse("64Mi"),
+					corev1.ResourceName(deviceName): resource.MustParse("1"),
+				}
+				med := newPreemptionPod(fxt, "medium-preemptor", customMediumPriorityClassName, targetNodeName, medRes)
+				e2efixture.By("medium preemptor requesting %s", e2ereslist.ToString(medRes))
+				keep := append([]*corev1.Pod{low}, holders...)
+
+				By("creating medium-priority preemptor")
+				Expect(fxt.Client.Create(ctx, med)).To(Succeed())
+				By("verifying medium preemptor stays Pending and victim is not falsely evicted")
+				expectNoPreemption(ctx, fxt.Client, med, keep, "Preemption is not helpful for scheduling")
+			})
+
+			It("[test_id:90175] with restartable init should evict victim and schedule preemptor", Label(label.Tier2), func(ctx context.Context) {
+				e2efixture.By("restartable init-container preemption on node %q", targetNodeName)
+				deviceName := e2efixture.GetDeviceType1Name()
+				if deviceName == "" {
+					e2efixture.Skipf(fxt, "E2E_NROP_DEVICE_TYPE_1 is not set")
+				}
+				e2efixture.By("using device resource %q", deviceName)
+				devAvail := zoneResource(nrtInfo.Zones[0], deviceName)
+				devAvail.Add(zoneResource(nrtInfo.Zones[1], deviceName))
+				if devAvail.Cmp(resource.MustParse("2")) < 0 {
+					e2efixture.Skipf(fxt, "need at least 2 %s on %s", deviceName, targetNodeName)
+				}
+
+				initRes := corev1.ResourceList{
+					corev1.ResourceCPU:              resource.MustParse("1"),
+					corev1.ResourceMemory:           resource.MustParse("32Mi"),
+					corev1.ResourceName(deviceName): resource.MustParse("1"),
+				}
+				app0 := corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("5"),
+					corev1.ResourceMemory: resource.MustParse("64Mi"),
+				}
+				app1 := corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("3"),
+					corev1.ResourceMemory: resource.MustParse("64Mi"),
+				}
+				low := objects.NewTestPodPauseMultiContainer(fxt.Namespace.Name, "low-init-victim", 2)
+				low.Spec.SchedulerName = serialconfig.Config.SchedulerName
+				low.Spec.PriorityClassName = customLowPriorityClassName
+				low.Spec.Containers[0].Resources = corev1.ResourceRequirements{Limits: app0, Requests: app0}
+				low.Spec.Containers[1].Resources = corev1.ResourceRequirements{Limits: app1, Requests: app1}
+				var err error
+				low, err = pinPodTo(low, targetNodeName, nrtInfo.Zones[0].Name)
+				Expect(err).ToNot(HaveOccurred())
+				low.Spec.InitContainers = []corev1.Container{{
+					Name:          "init-device",
+					Image:         images.GetPauseImage(),
+					Resources:     corev1.ResourceRequirements{Limits: initRes, Requests: initRes},
+					RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways),
+					Command:       []string{images.PauseCommand},
+				}}
+				By("creating low-priority victim with init container holding device")
+				Expect(fxt.Client.Create(ctx, low)).To(Succeed())
+				Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, []*corev1.Pod{low})).To(BeEmpty())
+
+				By("holding the remaining devices without preempting the init-container victim")
+				holders := holdRemainingDevicesOnNode(ctx, fxt, targetNodeName, deviceName)
+
+				medRes := corev1.ResourceList{
+					corev1.ResourceCPU:              resource.MustParse("3"),
+					corev1.ResourceMemory:           resource.MustParse("64Mi"),
+					corev1.ResourceName(deviceName): resource.MustParse("1"),
+				}
+				med := newPreemptionPod(fxt, "medium-preemptor", customMediumPriorityClassName, targetNodeName, medRes)
+				e2efixture.By("medium preemptor requesting %s", e2ereslist.ToString(medRes))
+
+				By("creating medium-priority preemptor")
+				Expect(fxt.Client.Create(ctx, med)).To(Succeed())
+				evictAndRunPreemptor(ctx, fxt, []*corev1.Pod{low}, 1, med)
+				Consistently(ctx, func(g Gomega) {
+					failedPods, _ := wait.With(fxt.Client).Timeout(time.Second).ForPodsAllRunning(ctx, holders)
+					g.Expect(failedPods).To(BeEmpty(), "all pods must remain running")
+				}).WithTimeout(time.Minute).WithPolling(10 * time.Second).Should(Succeed())
+			})
+
 			It("[test_id:90176] should preempt correctly under default-scheduler pod churn", Label(label.Tier2), func(ctx context.Context) {
 				newForeignPod := func(name string) *corev1.Pod {
 					pod := newPinnedPreemptionPod(fxt, name, customNeverPriorityClassName, targetNodeName, nrtInfo.Zones[1].Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("64Mi")})
@@ -1267,4 +1532,61 @@ func evictAndRunPreemptor(ctx context.Context, fxt *e2efixture.Fixture, victims 
 		Expect(pod.Status.Phase).To(Equal(corev1.PodRunning), "non-victim %s must remain running", survivor.Name)
 	}
 	return survivors
+}
+
+func remainingNodeResource(ctx context.Context, fxt *e2efixture.Fixture, nodeName string, name corev1.ResourceName) resource.Quantity {
+	GinkgoHelper()
+	node := &corev1.Node{}
+	Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: nodeName}, node)).To(Succeed())
+	remaining := node.Status.Allocatable[name].DeepCopy()
+	pods, err := podlist.With(fxt.Client).OnNode(ctx, nodeName)
+	Expect(err).ToNot(HaveOccurred())
+	for i := range pods {
+		if pods[i].Status.Phase == corev1.PodSucceeded || pods[i].Status.Phase == corev1.PodFailed {
+			continue
+		}
+		requests := resourcehelper.PodRequests(&pods[i], resourcehelper.PodResourcesOptions{})
+		remaining.Sub(requests[name])
+	}
+	return remaining
+}
+
+func holdRemainingDevicesOnNode(ctx context.Context, fxt *e2efixture.Fixture, nodeName, deviceName string) []*corev1.Pod {
+	GinkgoHelper()
+	nrtList := e2efixture.MustSettleNRT(fxt)
+	nrt, err := e2enrt.FindFromList(nrtList.Items, nodeName)
+	Expect(err).ToNot(HaveOccurred())
+	remaining := remainingNodeResource(ctx, fxt, nodeName, corev1.ResourceName(deviceName))
+	Expect(remaining.Sign()).To(BeNumerically(">=", 0))
+	var holders []*corev1.Pod
+	zones := slices.Clone(nrt.Zones)
+	slices.SortFunc(zones, func(a, b nrtv1alpha2.Zone) int {
+		aDevices := zoneResource(a, deviceName)
+		bDevices := zoneResource(b, deviceName)
+		return aDevices.Cmp(bDevices)
+	})
+	for _, zone := range zones {
+		count := zoneResource(zone, deviceName)
+		if count.Cmp(remaining) > 0 {
+			count = remaining.DeepCopy()
+		}
+		if count.IsZero() {
+			continue
+		}
+		res := corev1.ResourceList{
+			corev1.ResourceCPU:              resource.MustParse("1"),
+			corev1.ResourceMemory:           resource.MustParse("64Mi"),
+			corev1.ResourceName(deviceName): count,
+		}
+		pod := newPinnedPreemptionPod(fxt, "device-holder-"+zone.Name, customNeverPriorityClassName, nodeName, zone.Name, res)
+		Expect(fxt.Client.Create(ctx, pod)).To(Succeed())
+		holders = append(holders, pod)
+		remaining.Sub(count)
+	}
+	Expect(remaining.IsZero()).To(BeTrue(), "NRT devices cannot cover the remaining node-level device budget: %s", remaining.String())
+	Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, holders)).To(BeEmpty())
+	e2efixture.MustSettleNRT(fxt)
+	remaining = remainingNodeResource(ctx, fxt, nodeName, corev1.ResourceName(deviceName))
+	Expect(remaining.IsZero()).To(BeTrue(), "device holders must exhaust node-level device requests")
+	return holders
 }
