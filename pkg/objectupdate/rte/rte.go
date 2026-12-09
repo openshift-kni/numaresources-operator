@@ -31,12 +31,11 @@ import (
 	"github.com/k8stopologyawareschedwg/podfingerprint"
 
 	nropv1 "github.com/openshift-kni/numaresources-operator/api/v1"
+	"github.com/openshift-kni/numaresources-operator/internal/assets/selinux"
+	"github.com/openshift-kni/numaresources-operator/internal/flagcodec"
 	"github.com/openshift-kni/numaresources-operator/pkg/hash"
 	nroiter "github.com/openshift-kni/numaresources-operator/pkg/iter"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/assets/selinux"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/flagcodec"
-	nroobjupdate "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/objectupdate"
-	rtemanifestsupdate "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/objectupdate/rte"
+	nroobjupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate"
 	"github.com/openshift-kni/numaresources-operator/pkg/objectupdate/envvar"
 	objtls "github.com/openshift-kni/numaresources-operator/pkg/objectupdate/tls"
 )
@@ -264,7 +263,7 @@ func ContainerConfig(ds *appsv1.DaemonSet, name string) error {
 	if cnt == nil {
 		return fmt.Errorf("cannot find container data for %q", MainContainerName)
 	}
-	rtemanifestsupdate.ContainerConfig(&ds.Spec.Template.Spec, cnt, name)
+	containerConfig(&ds.Spec.Template.Spec, cnt, name)
 	return nil
 }
 

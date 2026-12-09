@@ -54,15 +54,14 @@ import (
 	nodegroupv1 "github.com/openshift-kni/numaresources-operator/api/v1/helper/nodegroup"
 	"github.com/openshift-kni/numaresources-operator/internal/api/annotations"
 	"github.com/openshift-kni/numaresources-operator/internal/dangling"
+	"github.com/openshift-kni/numaresources-operator/internal/manifests"
+	apimanifests "github.com/openshift-kni/numaresources-operator/internal/manifests/api"
+	"github.com/openshift-kni/numaresources-operator/internal/platform"
 	intreconcile "github.com/openshift-kni/numaresources-operator/internal/reconcile"
 	"github.com/openshift-kni/numaresources-operator/internal/relatedobjects"
 	"github.com/openshift-kni/numaresources-operator/pkg/apply"
 	"github.com/openshift-kni/numaresources-operator/pkg/images"
 	"github.com/openshift-kni/numaresources-operator/pkg/loglevel"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/manifests"
-	apimanifests "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/manifests/api"
-	rtemanifestsupdate "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/objectupdate/rte"
-	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/platform"
 	"github.com/openshift-kni/numaresources-operator/pkg/objectnames"
 	"github.com/openshift-kni/numaresources-operator/pkg/objectstate"
 	apistate "github.com/openshift-kni/numaresources-operator/pkg/objectstate/api"
@@ -649,7 +648,7 @@ func daemonsetUpdater(poolName string, gdm *rtestate.GeneratedDesiredManifest, r
 			return err
 		}
 		klog.V(4).InfoS("DaemonSet update: selinux options", "contextType", gdm.SecOpts.SELinuxContextType, "contextName", gdm.SecOpts.SecurityContextName)
-		rtemanifestsupdate.SecurityContextWithOpts(gdm.DaemonSet, gdm.SecOpts)
+		rteupdate.SecurityContextWithOpts(gdm.DaemonSet, gdm.SecOpts)
 	}
 
 	// it's possible that the hash will be empty if kubelet controller hasn't created a configmap
