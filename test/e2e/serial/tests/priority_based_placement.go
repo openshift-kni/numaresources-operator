@@ -1214,6 +1214,251 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 				evictAndRunPreemptor(ctx, fxt, []*corev1.Pod{med}, 1, high)
 			})
 
+			It("[test_id:90178] should preempt when memory is the constraining resource", Label(label.Tier2), func(ctx context.Context) {
+				e2efixture.By("memory-constrained preemption on target node %q", targetNodeName)
+				minMem := zoneResource(nrtInfo.Zones[0], string(corev1.ResourceMemory))
+				maxMem := zoneResource(nrtInfo.Zones[1], string(corev1.ResourceMemory))
+				if minMem.Cmp(maxMem) > 0 {
+					minMem, maxMem = maxMem, minMem
+				}
+				cpu0 := zoneResource(nrtInfo.Zones[0], string(corev1.ResourceCPU))
+				cpu1 := zoneResource(nrtInfo.Zones[1], string(corev1.ResourceCPU))
+				minCores := min(cpu0.MilliValue(), cpu1.MilliValue()) / 1000
+				// Each filler occupies most of a zone. The preemptor fits only after
+				// removing one filler, while its single CPU leaves CPU capacity spare.
+				oneGiB := resource.MustParse("1Gi")
+				giBytes := oneGiB.Value()
+				lowBytes := (minMem.Value() * 2 / 3) / giBytes * giBytes
+				highBytes := (minMem.Value() / 2) / giBytes * giBytes
+				if minCores < 4 || lowBytes <= highBytes || highBytes <= 0 ||
+					maxMem.Value()-lowBytes >= highBytes {
+					e2efixture.Skipf(fxt, "zones on %s cannot express a memory-only preemption (cpu stays spare, one victim is enough, leftover cannot fit the high pod)", targetNodeName)
+				}
+				availableMemory := remainingNodeResource(ctx, fxt, targetNodeName, corev1.ResourceMemory)
+				if availableMemory.Value() < 2*lowBytes+highBytes {
+					e2efixture.Skipf(fxt, "node %s lacks memory for both fillers and the preemptor without node-wide memory pressure", targetNodeName)
+				}
+				cpu := resource.MustParse("1")
+				lowMem := *resource.NewQuantity(lowBytes, resource.BinarySI)
+				highMem := *resource.NewQuantity(highBytes, resource.BinarySI)
+
+				lowRes := corev1.ResourceList{
+					corev1.ResourceCPU:    cpu,
+					corev1.ResourceMemory: lowMem,
+				}
+				low1 := newPreemptionPod(fxt, "mem-low-1", customLowPriorityClassName, targetNodeName, lowRes)
+				Expect(fxt.Client.Create(ctx, low1)).To(Succeed())
+				low2 := newPreemptionPod(fxt, "mem-low-2", customLowPriorityClassName, targetNodeName, lowRes)
+				Expect(fxt.Client.Create(ctx, low2)).To(Succeed())
+				fillers := []*corev1.Pod{low1, low2}
+				Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, fillers)).To(BeEmpty())
+				e2efixture.MustSettleNRT(fxt)
+
+				highRes := corev1.ResourceList{
+					corev1.ResourceCPU:    cpu.DeepCopy(),
+					corev1.ResourceMemory: highMem,
+				}
+				e2efixture.By("high preemptor memory %s needs one victim of %s; cpu %s stays spare", highMem.String(), lowMem.String(), cpu.String())
+				high := newPreemptionPod(fxt, "high-preemptor", customHighPriorityClassName, targetNodeName, highRes)
+				Expect(fxt.Client.Create(ctx, high)).To(Succeed())
+				waitPreemptorRunning(ctx, fxt, high)
+				By("verifying at least one memory filler was evicted")
+				Eventually(ctx, func(g Gomega) {
+					evicted := false
+					for _, victim := range fillers {
+						pod := &corev1.Pod{}
+						err := fxt.Client.Get(ctx, client.ObjectKeyFromObject(victim), pod)
+						if apierrors.IsNotFound(err) {
+							evicted = true
+							break
+						}
+						g.Expect(err).ToNot(HaveOccurred())
+						if pod.DeletionTimestamp != nil {
+							evicted = true
+							break
+						}
+					}
+					g.Expect(evicted).To(BeTrue(), "memory preemption must evict a filler")
+				}).WithTimeout(pendingTimeout).WithPolling(10 * time.Second).Should(Succeed())
+			})
+
+			It("[test_id:90179] should not falsely evict when burstable preemptor exceeds node CPU", Label(label.Tier2), func(ctx context.Context) {
+				deviceName := e2efixture.GetDeviceType1Name()
+				if deviceName == "" {
+					e2efixture.Skipf(fxt, "E2E_NROP_DEVICE_TYPE_1 is not set")
+				}
+				available := availableResourceType(*nrtInfo, corev1.ResourceName(deviceName))
+				if available.IsZero() {
+					e2efixture.Skipf(fxt, "target node %s has no %s", targetNodeName, deviceName)
+				}
+
+				res := corev1.ResourceList{
+					corev1.ResourceCPU:              resource.MustParse("1"),
+					corev1.ResourceMemory:           resource.MustParse("32Mi"),
+					corev1.ResourceName(deviceName): resource.MustParse("1"),
+				}
+				low := newPreemptionPod(fxt, "low-device-holder", customLowPriorityClassName, targetNodeName, res)
+				Expect(fxt.Client.Create(ctx, low)).To(Succeed())
+				Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, []*corev1.Pod{low})).To(BeEmpty())
+				holders := holdRemainingDevicesOnNode(ctx, fxt, targetNodeName, deviceName)
+				keep := append([]*corev1.Pod{low}, holders...)
+
+				node := &corev1.Node{}
+				Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: targetNodeName}, node)).To(Succeed())
+				allocCPU := node.Status.Allocatable[corev1.ResourceCPU]
+				burstReq := corev1.ResourceList{
+					corev1.ResourceCPU:              allocCPU,
+					corev1.ResourceMemory:           resource.MustParse("256Mi"),
+					corev1.ResourceName(deviceName): resource.MustParse("1"),
+				}
+				burstLim := corev1.ResourceList{
+					corev1.ResourceName(deviceName): resource.MustParse("1"),
+				}
+				burst := objects.NewTestPodPause(fxt.Namespace.Name, "burstable-preemptor")
+				burst.Spec.SchedulerName = serialconfig.Config.SchedulerName
+				burst.Spec.PriorityClassName = customHighPriorityClassName
+				burst.Spec.NodeSelector = map[string]string{corev1.LabelHostname: targetNodeName}
+				burst.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: burstReq, Limits: burstLim}
+				Expect(fxt.Client.Create(ctx, burst)).To(Succeed())
+				expectNoPreemption(ctx, fxt.Client, burst, keep, "Insufficient cpu")
+			})
+
+			It("[test_id:90180] with ephemeral storage bottleneck should preempt large-storage fillers", Label(label.Tier2), func(ctx context.Context) {
+				e2efixture.By("ephemeral-storage preemption on target node %q", targetNodeName)
+				available := remainingNodeResource(ctx, fxt, targetNodeName, corev1.ResourceEphemeralStorage)
+				oneGiB := resource.MustParse("1Gi")
+				if available.Cmp(oneGiB) < 0 {
+					e2efixture.Skipf(fxt, "need at least 1Gi unrequested ephemeral storage on %s, found %s", targetNodeName, available.String())
+				}
+				largeEphemeral := resource.MustParse("256Mi")
+				smallEphemeral := resource.MustParse("64Mi")
+				// High plus one large filler exceeds the budget; both small fillers still fit.
+				highEphemeral := available.DeepCopy()
+				highEphemeral.Sub(largeEphemeral)
+				highEphemeral.Add(resource.MustParse("1Mi"))
+
+				fillerSpecs := []struct {
+					name          string
+					ephemeral     resource.Quantity
+					memoryRequest string
+					zone          int
+					large         bool
+				}{
+					{"large-ephemeral-gu", largeEphemeral, "64Mi", 0, true},
+					{"large-ephemeral-bu", largeEphemeral, "32Mi", 1, true},
+					{"small-ephemeral-gu", smallEphemeral, "64Mi", 0, false},
+					{"small-ephemeral-bu", smallEphemeral, "32Mi", 1, false},
+				}
+				var largeFillers []*corev1.Pod
+				var smallFillers []*corev1.Pod
+				for _, spec := range fillerSpecs {
+					res := corev1.ResourceList{
+						corev1.ResourceCPU:              resource.MustParse("1"),
+						corev1.ResourceMemory:           resource.MustParse("64Mi"),
+						corev1.ResourceEphemeralStorage: spec.ephemeral,
+					}
+					pod := newPreemptionPod(fxt, spec.name, customLowPriorityClassName, targetNodeName, res)
+					pod.Spec.Containers[0].Resources.Requests[corev1.ResourceMemory] = resource.MustParse(spec.memoryRequest)
+					pinned, err := pinPodTo(pod, targetNodeName, nrtInfo.Zones[spec.zone].Name)
+					Expect(err).ToNot(HaveOccurred())
+					Expect(fxt.Client.Create(ctx, pinned)).To(Succeed())
+					if spec.large {
+						largeFillers = append(largeFillers, pinned)
+					} else {
+						smallFillers = append(smallFillers, pinned)
+					}
+				}
+				By("running mixed-QoS fillers with large and small ephemeral requests")
+				Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, slices.Concat(largeFillers, smallFillers))).To(BeEmpty())
+				e2efixture.MustSettleNRT(fxt)
+
+				highRes := corev1.ResourceList{
+					corev1.ResourceCPU:              resource.MustParse("1"),
+					corev1.ResourceMemory:           resource.MustParse("64Mi"),
+					corev1.ResourceEphemeralStorage: highEphemeral,
+				}
+				e2efixture.By("high preemptor requesting %s (large ephemeral only after victim eviction)", e2ereslist.ToString(highRes))
+				By("creating high-priority preemptor (expect large-ephemeral fillers evicted, small survive)")
+				high := newPinnedPreemptionPod(fxt, "high-preemptor", customHighPriorityClassName, targetNodeName, nrtInfo.Zones[0].Name, highRes)
+				Expect(fxt.Client.Create(ctx, high)).To(Succeed())
+				By("waiting for large ephemeral fillers to be evicted and high preemptor to run")
+				evictAndRunPreemptor(ctx, fxt, largeFillers, 2, high)
+				By("verifying small ephemeral fillers remain running")
+				Consistently(ctx, func(g Gomega) {
+					for _, filler := range smallFillers {
+						pod := &corev1.Pod{}
+						g.Expect(fxt.Client.Get(ctx, client.ObjectKeyFromObject(filler), pod)).To(Succeed())
+						g.Expect(pod.Status.Phase).To(Equal(corev1.PodRunning), "small ephemeral filler %s must remain running", filler.Name)
+						g.Expect(pod.DeletionTimestamp).To(BeNil(), "small ephemeral filler %s must not be evicted", filler.Name)
+					}
+				}).WithTimeout(time.Minute).WithPolling(10 * time.Second).Should(Succeed())
+			})
+
+			It("[test_id:90547] with insufficient devices should stay pending without false eviction", Label(label.Tier2), func(ctx context.Context) {
+				deviceName := e2efixture.GetDeviceType1Name()
+				if deviceName == "" {
+					e2efixture.Skipf(fxt, "E2E_NROP_DEVICE_TYPE_1 is not set")
+				}
+				deviceZone := ""
+				for _, zone := range nrtInfo.Zones {
+					available := zoneResource(zone, deviceName)
+					if available.Cmp(resource.MustParse("3")) >= 0 {
+						deviceZone = zone.Name
+						break
+					}
+				}
+				if deviceZone == "" {
+					e2efixture.Skipf(fxt, "need a zone with at least 3 %s on %s", deviceName, targetNodeName)
+				}
+				preemptorCPU := baseload.CPU().DeepCopy()
+				preemptorCPU.Add(resource.MustParse("2"))
+				for _, zone := range nrtInfo.Zones {
+					available := zoneResource(zone, string(corev1.ResourceCPU))
+					if available.Cmp(preemptorCPU) <= 0 {
+						e2efixture.Skipf(fxt, "zone %s needs more than %s CPUs for device holders, padding and baseload", zone.Name, preemptorCPU.String())
+					}
+				}
+
+				lowRes := corev1.ResourceList{
+					corev1.ResourceCPU:              resource.MustParse("1"),
+					corev1.ResourceMemory:           nonConstrainingMemory(nrtInfo.Zones),
+					corev1.ResourceName(deviceName): resource.MustParse("2"),
+				}
+				low := newPinnedPreemptionPod(fxt, "low-device-holder", customLowPriorityClassName, targetNodeName, deviceZone, lowRes)
+				Expect(fxt.Client.Create(ctx, low)).To(Succeed())
+				Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, []*corev1.Pod{low})).To(BeEmpty())
+				e2efixture.MustSettleNRT(fxt)
+
+				holders := holdRemainingDevicesOnNode(ctx, fxt, targetNodeName, deviceName)
+				e2efixture.MustSettleNRT(fxt)
+				updated := &nrtv1alpha2.NodeResourceTopology{}
+				Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: targetNodeName}, updated)).To(Succeed())
+				var cpuPads []*corev1.Pod
+				leave := baseload.Resources.DeepCopy()
+				for _, zone := range updated.Zones {
+					cpuPads = append(cpuPads, createPinnedPaddingPod(ctx, fxt, targetNodeName, zone, leave, "", customHighPriorityClassName))
+				}
+				Expect(e2efixture.WaitForPaddingPodsRunning(ctx, fxt, cpuPads)).To(BeEmpty())
+				e2efixture.MustSettleNRT(fxt)
+				for i, zone := range updated.Zones {
+					waitZoneCPUConsumed(ctx, fxt, targetNodeName, zone, cpuPads[i].Spec.Containers[0].Resources.Requests[corev1.ResourceCPU], 1)
+				}
+
+				keep := append([]*corev1.Pod{low}, holders...)
+				keep = append(keep, cpuPads...)
+
+				// Three devices fit the zone, but evicting the low pod frees only two.
+				// CPU padding leaves the baseload; the victim adds one CPU, but high needs two more.
+				preemptorRes := corev1.ResourceList{
+					corev1.ResourceCPU:              preemptorCPU,
+					corev1.ResourceMemory:           nonConstrainingMemory(nrtInfo.Zones),
+					corev1.ResourceName(deviceName): resource.MustParse("3"),
+				}
+				preemptor := newPreemptionPod(fxt, "high-preemptor", customHighPriorityClassName, targetNodeName, preemptorRes)
+				Expect(fxt.Client.Create(ctx, preemptor)).To(Succeed())
+				expectNoPreemption(ctx, fxt.Client, preemptor, keep, "Preemption is not helpful for scheduling")
+			})
+
 		})
 	})
 })
