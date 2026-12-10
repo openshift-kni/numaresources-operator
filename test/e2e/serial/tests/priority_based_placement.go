@@ -145,10 +145,11 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 
 		When("one node is schedulable and the others are unschedulable", func() {
 			var (
-				targetNodeName string
-				nrtCandidates  []nrtv1alpha2.NodeResourceTopology
-				nrtInfo        *nrtv1alpha2.NodeResourceTopology
-				baseload       intbaseload.Load
+				targetNodeName    string
+				nrtCandidates     []nrtv1alpha2.NodeResourceTopology
+				nrtInfo           *nrtv1alpha2.NodeResourceTopology
+				baseload          intbaseload.Load
+				cordonedNodeNames []string
 			)
 			type testCase struct {
 				fillerPodPriorityClassName string
@@ -182,7 +183,7 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 				klog.InfoS("target node for preemption test", "nodeName", targetNodeName)
 
 				By("cordoning all nodes except the target node")
-				var cordonedNodeNames []string
+				cordonedNodeNames = nil
 				nodeList := &corev1.NodeList{}
 				Expect(fxt.Client.List(ctx, nodeList)).To(Succeed(), "cannot list cluster nodes")
 				cordonPatch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"unschedulable":true}}`))
@@ -1459,12 +1460,65 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 				expectNoPreemption(ctx, fxt.Client, preemptor, keep, "Preemption is not helpful for scheduling")
 			})
 
+			DescribeTable("preemptionMode on a saturated node", Label(label.Tier2), func(ctx context.Context, mode nropv1.PreemptionMode, evictionExpected bool) {
+				if mode == nropv1.PreemptionDisabled {
+					nroSchedKey := objects.NROSchedObjectKey()
+					cordonPatch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"unschedulable":true}}`))
+					uncordonPatch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"unschedulable":false}}`))
+					patchNodes := func(ctx context.Context, patch client.Patch) error {
+						for _, nodeName := range cordonedNodeNames {
+							node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+							if err := fxt.Client.Patch(ctx, node, patch); err != nil {
+								return fmt.Errorf("cannot patch node %q: %w", nodeName, err)
+							}
+						}
+						return nil
+					}
+					DeferCleanup(func(ctxA context.Context) {
+						By("uncordoning nodes before restoring scheduler mode")
+						err := patchNodes(ctxA, uncordonPatch)
+						setPreemptionMode(ctxA, fxt, nroSchedKey, ptr.To(nropv1.PreemptionEnabled))
+						Expect(err).ToNot(HaveOccurred())
+					})
+					By("uncordoning nodes before changing scheduler mode")
+					Expect(patchNodes(ctx, uncordonPatch)).To(Succeed())
+					setPreemptionMode(ctx, fxt, nroSchedKey, ptr.To(nropv1.PreemptionDisabled))
+					By("cordoning nodes after changing scheduler mode")
+					Expect(patchNodes(ctx, cordonPatch)).To(Succeed())
+				}
+
+				zone0 := nrtInfo.Zones[0]
+				keeper := createAndRunPinnedPaddingPod(ctx, fxt, targetNodeName, nrtInfo.Zones[1], baseload.Resources, "high-keeper", customHighPriorityClassName)
+				low := createAndRunPinnedPaddingPod(ctx, fxt, targetNodeName, zone0, baseload.Resources, "low-filler", customLowPriorityClassName)
+				lowCPU := low.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU]
+				preemptor := createPinnedPreemptor(ctx, fxt, "high-preemptor", customHighPriorityClassName, targetNodeName, zone0.Name, cpuForPreemption(ctx, fxt, targetNodeName, zone0.Name, lowCPU, 1))
+				if evictionExpected {
+					evictAndRunPreemptor(ctx, fxt, []*corev1.Pod{low}, 1, preemptor)
+					failedPods, _ := wait.With(fxt.Client).Timeout(time.Second).ForPodsAllRunning(ctx, []*corev1.Pod{keeper})
+					Expect(failedPods).To(BeEmpty(), "high-priority keeper must remain running")
+					return
+				}
+
+				expectNoPreemption(ctx, fxt.Client, preemptor, []*corev1.Pod{low, keeper}, "Preemption is not helpful for scheduling")
+			},
+				Entry("[test_id:90549] with preemptionMode Disabled should stay pending without eviction", nropv1.PreemptionDisabled, false),
+				Entry("[test_id:90548] with preemptionMode Enabled should evict victim and schedule preemptor", nropv1.PreemptionEnabled, true),
+			)
+
 		})
 	})
 })
 
 func setPreemptionMode(ctx context.Context, fxt *e2efixture.Fixture, key client.ObjectKey, newMode *nropv1.PreemptionMode) {
 	GinkgoHelper()
+
+	current := &nropv1.NUMAResourcesScheduler{}
+	Expect(fxt.Client.Get(ctx, key, current)).To(Succeed())
+	modeChanged := !ptr.Equal(current.Spec.PreemptionMode, newMode)
+
+	schedDP, err := podlist.With(fxt.Client).DeploymentByOwnerReference(ctx, current.UID)
+	Expect(err).ToNot(HaveOccurred(), "cannot find scheduler Deployment")
+	genBefore := schedDP.Generation
 
 	e2efixture.By("setting preemption mode to %v", newMode)
 	Eventually(func(g Gomega) {
@@ -1481,6 +1535,21 @@ func setPreemptionMode(ctx context.Context, fxt *e2efixture.Fixture, key client.
 		return isNROSchedSyncedAt(&updatedSchedObj.Status, status.ConditionAvailable, updatedSchedObj.Generation)
 	}).WithTimeout(time.Minute).WithPolling(time.Second*15).Should(Succeed(), "failed to update the schedulerName field")
 	Expect(updatedSchedObj.Spec.PreemptionMode).To(Equal(newMode), "failed to update the schedulerName field,expected %v but found %v", newMode, updatedSchedObj.Spec.PreemptionMode)
+
+	// The scheduler CR can become available before the Deployment finishes
+	// rolling out the requested preemption mode.
+	By("waiting for the scheduler Deployment to update")
+	Eventually(ctx, func(g Gomega) {
+		g.Expect(fxt.Client.Get(ctx, client.ObjectKeyFromObject(schedDP), schedDP)).To(Succeed())
+		if modeChanged {
+			g.Expect(schedDP.Generation).To(BeNumerically(">", genBefore))
+		}
+		g.Expect(schedDP.Spec.Replicas).ToNot(BeNil())
+	}).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+
+	By("waiting for the scheduler Deployment rollout")
+	_, err = wait.With(fxt.Client).Interval(5*time.Second).Timeout(5*time.Minute).ForDeploymentComplete(ctx, schedDP)
+	Expect(err).ToNot(HaveOccurred(), "scheduler Deployment did not finish rolling out")
 }
 
 func evictionNotExpected(ctx context.Context, cli client.Client, testPod *corev1.Pod, fillerPods []*corev1.Pod, fillersNameToUID map[string]types.UID) {
