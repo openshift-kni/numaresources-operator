@@ -1,4 +1,4 @@
-FROM registry.redhat.io/openshift/golang-builder:golang-builder-v1.22-rhel9@sha256:6dd9f383b3f2e4f472ebebdeb88acfd24c744a4405800d2c1593f938acdc6ff2 as builder
+FROM registry.redhat.io/openshift/golang-builder:golang-builder-v1.22-rhel9@sha256:39bf9bc81f57eadea042b957bab7dd428212df106aaace4a1b5ae83db89e80c2 as builder
 
 WORKDIR /go/src/github.com/openshift-kni/numaresources-operator
 COPY . .
