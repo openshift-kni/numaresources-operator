@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -43,6 +44,7 @@ import (
 
 	nropv1 "github.com/openshift-kni/numaresources-operator/api/v1"
 	intbaseload "github.com/openshift-kni/numaresources-operator/internal/baseload"
+	"github.com/openshift-kni/numaresources-operator/internal/nodegroups"
 	intnrt "github.com/openshift-kni/numaresources-operator/internal/noderesourcetopology"
 	"github.com/openshift-kni/numaresources-operator/internal/podlist"
 	e2ereslist "github.com/openshift-kni/numaresources-operator/internal/resourcelist"
@@ -1503,6 +1505,102 @@ var _ = Describe("[serial][disruptive][preemption] priority-based workload place
 			},
 				Entry("[test_id:90549] with preemptionMode Disabled should stay pending without eviction", nropv1.PreemptionDisabled, false),
 				Entry("[test_id:90548] with preemptionMode Enabled should evict victim and schedule preemptor", nropv1.PreemptionEnabled, true),
+			)
+
+			DescribeTable("preemption with NUMA placement reporting", Label(label.Tier2, "tmscope:cnt"), func(ctx context.Context, mode nropv1.NUMAPlacementMode) {
+				scope, _ := attribute.Get(nrtInfo.Attributes, intnrt.TopologyManagerScopeAttribute)
+				if scope.Value != "container" {
+					e2efixture.Skipf(fxt, "NUMA placement reporting requires container topology scope; found %s", scope.Value)
+				}
+
+				nroKey := objects.NROObjectKey()
+				initialNRO := &nropv1.NUMAResourcesOperator{}
+				Expect(fxt.Client.Get(ctx, nroKey, initialNRO)).To(Succeed())
+				initialSpec := initialNRO.Spec.DeepCopy()
+				waitForNROAndRTE := func(ctx context.Context) {
+					By("waiting for NRO and RTE to reconcile")
+					Eventually(func(g Gomega) {
+						obj := &nropv1.NUMAResourcesOperator{}
+						g.Expect(fxt.Client.Get(ctx, nroKey, obj)).To(Succeed())
+						g.Expect(isNROOperSyncedAt(&obj.Status, status.ConditionAvailable, obj.Generation)).To(Succeed())
+						g.Expect(obj.Status.DaemonSets).ToNot(BeEmpty())
+						for _, ref := range obj.Status.DaemonSets {
+							ds := &appsv1.DaemonSet{}
+							g.Expect(fxt.Client.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, ds)).To(Succeed())
+							g.Expect(ds.Status.ObservedGeneration).To(BeNumerically(">=", ds.Generation))
+							g.Expect(ds.Status.UpdatedNumberScheduled).To(Equal(ds.Status.DesiredNumberScheduled))
+							g.Expect(wait.AreDaemonSetPodsReady(&ds.Status)).To(BeTrue())
+						}
+					}).WithTimeout(pendingTimeout).WithPolling(5*time.Second).Should(Succeed(), "NRO and RTE must reconcile the requested configuration")
+				}
+
+				DeferCleanup(func(ctxA context.Context) {
+					By("restoring NUMAResourcesOperator spec")
+					Eventually(func(g Gomega) {
+						cur := &nropv1.NUMAResourcesOperator{}
+						g.Expect(fxt.Client.Get(ctxA, nroKey, cur)).To(Succeed())
+						cur.Spec = *initialSpec
+						g.Expect(fxt.Client.Update(ctxA, cur)).To(Succeed())
+					}).WithTimeout(5 * time.Minute).WithPolling(10 * time.Second).Should(Succeed())
+					waitForNROAndRTE(ctxA)
+				})
+
+				e2efixture.By("setting numaPlacement to %s for node %s", mode, targetNodeName)
+				Eventually(func(g Gomega) {
+					obj := &nropv1.NUMAResourcesOperator{}
+					g.Expect(fxt.Client.Get(ctx, nroKey, obj)).To(Succeed())
+					matched := false
+					for i := range obj.Spec.NodeGroups {
+						group := &obj.Spec.NodeGroups[i]
+						nodes, err := nodegroups.GetNodesFrom(ctx, fxt.Client, []nropv1.NodeGroup{*group})
+						g.Expect(err).ToNot(HaveOccurred())
+						for _, node := range nodes {
+							if node.Name != targetNodeName {
+								continue
+							}
+							if group.Config == nil {
+								group.Config = &nropv1.NodeGroupConfig{}
+							}
+							group.Config.NUMAPlacement = ptr.To(mode)
+							matched = true
+						}
+					}
+					g.Expect(matched).To(BeTrue(), "no configured node group manages %s", targetNodeName)
+					g.Expect(fxt.Client.Update(ctx, obj)).To(Succeed())
+				}).WithTimeout(pendingTimeout).WithPolling(10 * time.Second).Should(Succeed())
+				waitForNROAndRTE(ctx)
+				zone0 := nrtInfo.Zones[0]
+				keeper := createAndRunPinnedPaddingPod(ctx, fxt, targetNodeName, nrtInfo.Zones[1], baseload.Resources, "high-keeper", customHighPriorityClassName)
+				low := createAndRunPinnedPaddingPod(ctx, fxt, targetNodeName, zone0, baseload.Resources, "low-filler", customLowPriorityClassName)
+				evictionExpected := mode == nropv1.NUMAPlacementContainer
+				Eventually(ctx, func(g Gomega) {
+					nrt := &nrtv1alpha2.NodeResourceTopology{}
+					g.Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: targetNodeName}, nrt)).To(Succeed())
+					_, metadata := attribute.Get(nrt.Attributes, numaplacement.AttributeMetadata)
+					g.Expect(metadata).To(Equal(evictionExpected), "numaplacement metadata")
+					g.Expect(nrt.Zones).ToNot(BeEmpty())
+					hasPlacementVector := false
+					for _, zone := range nrt.Zones {
+						_, vector := attribute.Get(zone.Attributes, numaplacement.AttributeVector)
+						if vector {
+							hasPlacementVector = true
+							break
+						}
+					}
+					g.Expect(hasPlacementVector).To(Equal(evictionExpected), "numaplacement vectors")
+				}).WithTimeout(pendingTimeout).WithPolling(5 * time.Second).Should(Succeed())
+				lowCPU := low.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU]
+				preemptor := createPinnedPreemptor(ctx, fxt, "high-preemptor", customHighPriorityClassName, targetNodeName, zone0.Name, cpuForPreemption(ctx, fxt, targetNodeName, zone0.Name, lowCPU, 1))
+				if evictionExpected {
+					evictAndRunPreemptor(ctx, fxt, []*corev1.Pod{low}, 1, preemptor)
+					failedPods, _ := wait.With(fxt.Client).Timeout(time.Second).ForPodsAllRunning(ctx, []*corev1.Pod{keeper})
+					Expect(failedPods).To(BeEmpty(), "high-priority keeper must remain running")
+				} else {
+					expectNoPreemption(ctx, fxt.Client, preemptor, []*corev1.Pod{low, keeper}, "Preemption is not helpful for scheduling")
+				}
+			},
+				Entry("[test_id:90550] with numaPlacement container should allow NUMA-aware preemption", nropv1.NUMAPlacementContainer),
+				Entry("[test_id:90551] with numaPlacement none should stay pending without eviction", nropv1.NUMAPlacementNone),
 			)
 
 		})
