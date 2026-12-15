@@ -215,6 +215,255 @@ func TestDaemonSetSecurityContextMissingContainer(t *testing.T) {
 	}
 }
 
+func TestDaemonSetVolumeMountsAccess(t *testing.T) {
+	testCases := []struct {
+		name           string
+		mounts         []corev1.VolumeMount
+		expectedMounts []corev1.VolumeMount
+	}{
+		{
+			name: "nil volume mounts",
+		},
+		{
+			name:           "empty volume mounts",
+			mounts:         []corev1.VolumeMount{},
+			expectedMounts: []corev1.VolumeMount{},
+		},
+		{
+			name: "writable host mounts",
+			mounts: []corev1.VolumeMount{
+				{
+					Name:      "host-sys",
+					MountPath: "/host-sys",
+					SubPath:   "sys",
+				},
+				{
+					Name:             "host-podresources",
+					MountPath:        "/host-podresources",
+					MountPropagation: ptr.To(corev1.MountPropagationHostToContainer),
+				},
+			},
+			expectedMounts: []corev1.VolumeMount{
+				{
+					Name:      "host-sys",
+					MountPath: "/host-sys",
+					SubPath:   "sys",
+					ReadOnly:  true,
+				},
+				{
+					Name:             "host-podresources",
+					MountPath:        "/host-podresources",
+					MountPropagation: ptr.To(corev1.MountPropagationHostToContainer),
+					ReadOnly:         true,
+				},
+			},
+		},
+		{
+			name: "read-only host mounts",
+			mounts: []corev1.VolumeMount{
+				{
+					Name:      "host-sys",
+					MountPath: "/host-sys",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "host-podresources",
+					MountPath: "/host-podresources",
+					ReadOnly:  true,
+				},
+			},
+			expectedMounts: []corev1.VolumeMount{
+				{
+					Name:      "host-sys",
+					MountPath: "/host-sys",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "host-podresources",
+					MountPath: "/host-podresources",
+					ReadOnly:  true,
+				},
+			},
+		},
+		{
+			name: "unrelated mounts",
+			mounts: []corev1.VolumeMount{
+				{
+					Name:      "run-pfpstatus",
+					MountPath: "/run/pfpstatus",
+				},
+				{
+					Name:      "config",
+					MountPath: "/config",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "host-sys-extra",
+					MountPath: "/host-sys",
+				},
+				{
+					Name:      "other-host-podresources",
+					MountPath: "/host-podresources",
+				},
+			},
+			expectedMounts: []corev1.VolumeMount{
+				{
+					Name:      "run-pfpstatus",
+					MountPath: "/run/pfpstatus",
+				},
+				{
+					Name:      "config",
+					MountPath: "/config",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "host-sys-extra",
+					MountPath: "/host-sys",
+				},
+				{
+					Name:      "other-host-podresources",
+					MountPath: "/host-podresources",
+				},
+			},
+		},
+		{
+			name: "mixed mounts with repeated host volume",
+			mounts: []corev1.VolumeMount{
+				{
+					Name:      "config",
+					MountPath: "/config",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "host-sys",
+					MountPath: "/host-sys",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "run-pfpstatus",
+					MountPath: "/run/pfpstatus",
+				},
+				{
+					Name:      "host-podresources",
+					MountPath: "/host-podresources",
+				},
+				{
+					Name:      "host-sys",
+					MountPath: "/other-sys",
+				},
+			},
+			expectedMounts: []corev1.VolumeMount{
+				{
+					Name:      "config",
+					MountPath: "/config",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "host-sys",
+					MountPath: "/host-sys",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "run-pfpstatus",
+					MountPath: "/run/pfpstatus",
+				},
+				{
+					Name:      "host-podresources",
+					MountPath: "/host-podresources",
+					ReadOnly:  true,
+				},
+				{
+					Name:      "host-sys",
+					MountPath: "/other-sys",
+					ReadOnly:  true,
+				},
+			},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := testDs.DeepCopy()
+			containers := ds.Spec.Template.Spec.Containers
+			// mix up container ordering (don't assume container[0] is the right one)
+			containers[0], containers[1] = containers[1], containers[0]
+			containers[0].VolumeMounts = []corev1.VolumeMount{
+				{
+					Name:      "host-sys",
+					MountPath: "/host-sys",
+				},
+				{
+					Name:      "host-podresources",
+					MountPath: "/host-podresources",
+				},
+			}
+			cnt := &containers[1]
+			cnt.VolumeMounts = tc.mounts
+			want := ds.DeepCopy()
+			want.Spec.Template.Spec.Containers[1].VolumeMounts = tc.expectedMounts
+
+			if err := DaemonSetVolumeMountsAccess(ds); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.expectedMounts, cnt.VolumeMounts); diff != "" {
+				t.Fatalf("unexpected volume mounts: diff=%s", diff)
+			}
+			if diff := cmp.Diff(want, ds); diff != "" {
+				t.Fatalf("volume mount access settings changed unrelated daemonset fields: %s", diff)
+			}
+			if err := DaemonSetVolumeMountsAccess(ds); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, ds); diff != "" {
+				t.Fatalf("volume mount access settings are not idempotent: %s", diff)
+			}
+		})
+	}
+}
+
+func TestDaemonSetVolumeMountsAccessMissingContainer(t *testing.T) {
+	testCases := []struct {
+		name       string
+		containers []corev1.Container
+	}{
+		{
+			name: "without containers",
+		},
+		{
+			name: "without exporter container",
+			containers: []corev1.Container{
+				{
+					Name: HelperContainerName,
+					VolumeMounts: []corev1.VolumeMount{
+						{
+							Name:      "host-sys",
+							MountPath: "/host-sys",
+						},
+						{
+							Name:      "host-podresources",
+							MountPath: "/host-podresources",
+						},
+					},
+				},
+			},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := testDs.DeepCopy()
+			ds.Spec.Template.Spec.Containers = tc.containers
+			want := ds.DeepCopy()
+
+			err := DaemonSetVolumeMountsAccess(ds)
+			if err == nil {
+				t.Fatal("expected an error for missing exporter container")
+			}
+			if diff := cmp.Diff(want, ds); diff != "" {
+				t.Fatalf("volume mount access settings changed daemonset on error: %s", diff)
+			}
+		})
+	}
+}
+
 func TestUpdateDaemonSetArgs(t *testing.T) {
 	type testCase struct {
 		name         string
