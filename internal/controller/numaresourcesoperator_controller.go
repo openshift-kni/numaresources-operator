@@ -578,6 +578,10 @@ func (r *NUMAResourcesOperatorReconciler) syncNUMAResourcesOperatorResources(ctx
 	dsPoolPairs := []poolDaemonSet{}
 
 	// using a slice of poolDaemonSet instead of a map because Go maps assignment order is not consistent and non-deterministic
+	err = rteupdate.DaemonSetSecurityContext(r.RTEManifests.Core.DaemonSet)
+	if err != nil {
+		return dsPoolPairs, fmt.Errorf("failed to update RTE security context: %w", err)
+	}
 	err = rteupdate.DaemonSetUserImageSettings(r.RTEManifests.Core.DaemonSet, instance.Spec.ExporterImage, r.Images.Preferred(), r.ImagePullPolicy)
 	if err != nil {
 		return dsPoolPairs, err
