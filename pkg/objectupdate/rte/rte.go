@@ -19,6 +19,7 @@ package rte
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -134,6 +135,23 @@ func DaemonSetSecurityContext(ds *appsv1.DaemonSet) error {
 		Drop: []corev1.Capability{"ALL"},
 	}
 	klog.InfoS("RTE container security context", "container", cnt.Name, "user", rootID, "group", rootID, "privileged", disabled, "allowPrivilegeEscalation", disabled, "dropCapabilities", cnt.SecurityContext.Capabilities.Drop)
+	return nil
+}
+
+func DaemonSetVolumeMountsAccess(ds *appsv1.DaemonSet) error {
+	cnt := k8swgobjupdate.FindContainerByName(ds.Spec.Template.Spec.Containers, MainContainerName)
+	if cnt == nil {
+		return fmt.Errorf("cannot find container data for %q", MainContainerName)
+	}
+	volNames := []string{"host-sys", "host-podresources"}
+	for idx := range cnt.VolumeMounts {
+		vol := &cnt.VolumeMounts[idx]
+		if !slices.Contains(volNames, vol.Name) {
+			continue
+		}
+		vol.ReadOnly = true
+		klog.V(4).InfoS("RTE volume mount", "name", vol.Name, "readOnly", vol.ReadOnly)
+	}
 	return nil
 }
 
