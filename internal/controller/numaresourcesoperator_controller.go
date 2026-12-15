@@ -824,7 +824,9 @@ func (r *NUMAResourcesOperatorReconciler) setupTreeAgnosticManifests(ctx context
 	if err := rteupdate.DaemonSetPauseContainerSettings(r.RTEManifests.Core.DaemonSet); err != nil {
 		return fmt.Errorf("failed to update RTE pause container: %w", err)
 	}
-
+	if err := rteupdate.DaemonSetVolumeMountsAccess(r.RTEManifests.Core.DaemonSet); err != nil {
+		return fmt.Errorf("failed to update RTE volume mounts: %w", err)
+	}
 	if err := loglevel.UpdatePodSpec(&r.RTEManifests.Core.DaemonSet.Spec.Template.Spec, manifests.ContainerNameRTE, instance.Spec.LogLevel); err != nil {
 		return fmt.Errorf("failed to update RTE log level: %w", err)
 	}
