@@ -69,11 +69,6 @@ func DaemonSetUserImageSettings(ds *appsv1.DaemonSet, userImageSpec, builtinImag
 		klog.V(2).InfoS("Exporter image", "reason", "builtin", "pullSpec", builtinImageSpec, "pullPolicy", builtinPullPolicy, "previousSpec", currentImageSpec)
 	}
 
-	err := DaemonSetSecurityContext(ds)
-	if err != nil {
-		return fmt.Errorf("error while changing container security context: %w", err)
-	}
-
 	return nil
 }
 
