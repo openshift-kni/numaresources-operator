@@ -30,13 +30,13 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/k8stopologyawareschedwg/deployer/pkg/clientutil/nodes"
-	"github.com/k8stopologyawareschedwg/deployer/pkg/deployer"
 	nrtv1alpha2 "github.com/k8stopologyawareschedwg/noderesourcetopology-api/pkg/apis/topology/v1alpha2"
 	nrtv1alpha2attr "github.com/k8stopologyawareschedwg/noderesourcetopology-api/pkg/apis/topology/v1alpha2/helper/attribute"
 
 	intnrt "github.com/openshift-kni/numaresources-operator/internal/noderesourcetopology"
 	"github.com/openshift-kni/numaresources-operator/nrovalidate/validator"
+	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/clientutil"
+	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesoperator/clientutil/nodes"
 	e2eclient "github.com/openshift-kni/numaresources-operator/test/internal/clients"
 	e2enrt "github.com/openshift-kni/numaresources-operator/test/internal/noderesourcetopologies"
 
@@ -215,7 +215,7 @@ func getNRTList(ctx context.Context, cli client.Client) (nrtv1alpha2.NodeResourc
 }
 
 func validateNRTAvailability(ctx context.Context, nrtList nrtv1alpha2.NodeResourceTopologyList) error {
-	workers, err := nodes.GetWorkers(&deployer.Environment{Cli: e2eclient.Client, Ctx: ctx})
+	workers, err := nodes.GetWorkers(&clientutil.Environment{Cli: e2eclient.Client, Ctx: ctx})
 	if err != nil {
 		return err
 	}
