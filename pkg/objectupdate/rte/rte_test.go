@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -65,17 +67,6 @@ var testDs = &appsv1.DaemonSet{
 }
 
 func TestDaemonSetUserImageSettings(t *testing.T) {
-	existingContext := &corev1.SecurityContext{
-		RunAsUser:                ptr.To[int64](1000),
-		RunAsGroup:               ptr.To[int64](1000),
-		Privileged:               ptr.To(true),
-		AllowPrivilegeEscalation: ptr.To(true),
-		Capabilities: &corev1.Capabilities{
-			Add: []corev1.Capability{"SYS_ADMIN"},
-		},
-		SELinuxOptions:         &corev1.SELinuxOptions{Type: "rte_t"},
-		ReadOnlyRootFilesystem: ptr.To(true),
-	}
 	testCases := []struct {
 		name               string
 		userImage          string
@@ -96,45 +87,127 @@ func TestDaemonSetUserImageSettings(t *testing.T) {
 			expectedPullPolicy: corev1.PullIfNotPresent,
 		},
 	}
-	contexts := []struct {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := testDs.DeepCopy()
+			cnt := &ds.Spec.Template.Spec.Containers[0]
+			cnt.ImagePullPolicy = corev1.PullIfNotPresent
+			otherContainer := ds.Spec.Template.Spec.Containers[1].DeepCopy()
+
+			if err := DaemonSetUserImageSettings(ds, tc.userImage, tc.builtinImage, corev1.PullAlways); err != nil {
+				t.Fatal(err)
+			}
+			if cnt.Image != tc.expectedImage || cnt.ImagePullPolicy != tc.expectedPullPolicy {
+				t.Fatalf("unexpected image settings: %q, %q", cnt.Image, cnt.ImagePullPolicy)
+			}
+			if !reflect.DeepEqual(&ds.Spec.Template.Spec.Containers[1], otherContainer) {
+				t.Fatal("image settings changed another container")
+			}
+		})
+	}
+}
+
+func TestDaemonSetSecurityContext(t *testing.T) {
+	testCases := []struct {
 		name  string
 		value *corev1.SecurityContext
 	}{
-		{name: "without security context"},
-		{name: "with existing privileges", value: existingContext},
+		{
+			name: "nil security context",
+		},
+		{
+			name:  "with empty security context",
+			value: &corev1.SecurityContext{},
+		},
+		{
+			name: "with existing privileges",
+			value: &corev1.SecurityContext{
+				RunAsUser:                ptr.To[int64](1000),
+				RunAsGroup:               ptr.To[int64](1000),
+				Privileged:               ptr.To(true),
+				AllowPrivilegeEscalation: ptr.To(true),
+				Capabilities: &corev1.Capabilities{
+					Add: []corev1.Capability{"SYS_ADMIN"},
+				},
+				SELinuxOptions:         &corev1.SELinuxOptions{Type: "rte_t"},
+				ReadOnlyRootFilesystem: ptr.To(true),
+			},
+		},
+		{
+			name: "with hardened security context",
+			value: &corev1.SecurityContext{
+				RunAsUser:                ptr.To[int64](0),
+				RunAsGroup:               ptr.To[int64](0),
+				Privileged:               ptr.To(false),
+				AllowPrivilegeEscalation: ptr.To(false),
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			},
+		},
 	}
 	for _, tc := range testCases {
-		for _, context := range contexts {
-			t.Run(tc.name+"/"+context.name, func(t *testing.T) {
-				ds := testDs.DeepCopy()
-				cnt := &ds.Spec.Template.Spec.Containers[0]
-				cnt.ImagePullPolicy = corev1.PullIfNotPresent
-				cnt.SecurityContext = context.value.DeepCopy()
-				otherContainer := ds.Spec.Template.Spec.Containers[1].DeepCopy()
+		t.Run(tc.name, func(t *testing.T) {
+			ds := testDs.DeepCopy()
+			containers := ds.Spec.Template.Spec.Containers
+			containers[0], containers[1] = containers[1], containers[0]
+			cnt := &containers[1]
+			cnt.SecurityContext = tc.value.DeepCopy()
+			want := ds.DeepCopy()
+			wantSC := cnt.SecurityContext.DeepCopy()
+			if wantSC == nil {
+				wantSC = &corev1.SecurityContext{}
+			}
+			// intentionally ignore fields we don't set (e.g selinux options)
+			wantSC.RunAsUser = ptr.To[int64](0)
+			wantSC.RunAsGroup = ptr.To[int64](0)
+			wantSC.Privileged = ptr.To(false)
+			wantSC.AllowPrivilegeEscalation = ptr.To(false)
+			wantSC.Capabilities = &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
+			want.Spec.Template.Spec.Containers[1].SecurityContext = wantSC
 
-				if err := DaemonSetUserImageSettings(ds, tc.userImage, tc.builtinImage, corev1.PullAlways); err != nil {
-					t.Fatal(err)
-				}
-				if cnt.Image != tc.expectedImage || cnt.ImagePullPolicy != tc.expectedPullPolicy {
-					t.Fatalf("unexpected image settings: %q, %q", cnt.Image, cnt.ImagePullPolicy)
-				}
-				want := context.value.DeepCopy()
-				if want == nil {
-					want = &corev1.SecurityContext{}
-				}
-				want.RunAsUser = ptr.To[int64](0)
-				want.RunAsGroup = ptr.To[int64](0)
-				want.Privileged = ptr.To(false)
-				want.AllowPrivilegeEscalation = ptr.To(false)
-				want.Capabilities = &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
-				if !reflect.DeepEqual(cnt.SecurityContext, want) {
-					t.Fatalf("unexpected security context: got %#v, want %#v", cnt.SecurityContext, want)
-				}
-				if !reflect.DeepEqual(&ds.Spec.Template.Spec.Containers[1], otherContainer) {
-					t.Fatal("image settings changed another container")
-				}
-			})
-		}
+			if err := DaemonSetSecurityContext(ds); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(cnt.SecurityContext, wantSC); diff != "" {
+				t.Fatalf("unexpected security context: diff=%s", diff)
+			}
+			if diff := cmp.Diff(ds, want); diff != "" {
+				t.Fatalf("security context settings changed unrelated daemonset fields: %s", diff)
+			}
+			if err := DaemonSetSecurityContext(ds); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(ds, want); diff != "" {
+				t.Fatalf("security context settings are not idempotent: %s", diff)
+			}
+		})
+	}
+}
+
+func TestDaemonSetSecurityContextMissingContainer(t *testing.T) {
+	testCases := []struct {
+		name       string
+		containers []corev1.Container
+	}{
+		{name: "without containers"},
+		{
+			name:       "without exporter container",
+			containers: testDs.DeepCopy().Spec.Template.Spec.Containers[1:],
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := testDs.DeepCopy()
+			ds.Spec.Template.Spec.Containers = tc.containers
+			want := ds.DeepCopy()
+
+			err := DaemonSetSecurityContext(ds)
+			if err == nil {
+				t.Fatal("expected an error for missing exporter container")
+			}
+			if !reflect.DeepEqual(ds, want) {
+				t.Fatal("security context settings changed daemonset on error")
+			}
+		})
 	}
 }
 
