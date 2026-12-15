@@ -591,6 +591,10 @@ func (r *NUMAResourcesOperatorReconciler) syncNUMAResourcesOperatorResources(ctx
 	if err != nil {
 		return dsPoolPairs, err
 	}
+	err = rteupdate.DaemonSetVolumeMountsAccess(r.RTEManifests.Core.DaemonSet)
+	if err != nil {
+		return dsPoolPairs, fmt.Errorf("failed to update RTE volume mounts: %w", err)
+	}
 
 	err = loglevel.UpdatePodSpec(&r.RTEManifests.Core.DaemonSet.Spec.Template.Spec, manifests.ContainerNameRTE, instance.Spec.LogLevel)
 	if err != nil {
