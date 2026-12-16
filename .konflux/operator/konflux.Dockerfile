@@ -6,7 +6,7 @@ COPY . .
 # Build
 RUN make binary-all
 
-FROM registry.redhat.io/ubi8/ubi-minimal:latest@sha256:732ff27c1d7fcb9e94a7cc828efaa9c71d4c0345929bf566952a70a309b2aea9
+FROM registry.redhat.io/ubi8/ubi-minimal:latest@sha256:64314574ef27a82547752fb0a2a3512658eb4ead9a7367368b2be4432f771097
 
 ARG OPENSHIFT_VERSION
 
