@@ -818,13 +818,18 @@ func (r *NUMAResourcesOperatorReconciler) setupTreeAgnosticManifests(ctx context
 	if err := rteupdate.DaemonSetAffinitySettings(r.RTEManifests.Core.DaemonSet, r.RTEManifests.Core.DaemonSet.Spec.Template.Labels); err != nil {
 		return fmt.Errorf("failed to update RTE affinity: %w", err)
 	}
+	if err := rteupdate.DaemonSetSecurityContext(r.RTEManifests.Core.DaemonSet); err != nil {
+		return fmt.Errorf("failed to update RTE security context: %w", err)
+	}
 	if err := rteupdate.DaemonSetUserImageSettings(r.RTEManifests.Core.DaemonSet, instance.Spec.ExporterImage, r.Images.Preferred(), r.ImagePullPolicy); err != nil {
 		return fmt.Errorf("failed to update RTE user image: %w", err)
 	}
 	if err := rteupdate.DaemonSetPauseContainerSettings(r.RTEManifests.Core.DaemonSet); err != nil {
 		return fmt.Errorf("failed to update RTE pause container: %w", err)
 	}
-
+	if err := rteupdate.DaemonSetVolumeMountsAccess(r.RTEManifests.Core.DaemonSet); err != nil {
+		return fmt.Errorf("failed to update RTE volume mounts: %w", err)
+	}
 	if err := loglevel.UpdatePodSpec(&r.RTEManifests.Core.DaemonSet.Spec.Template.Spec, manifests.ContainerNameRTE, instance.Spec.LogLevel); err != nil {
 		return fmt.Errorf("failed to update RTE log level: %w", err)
 	}
