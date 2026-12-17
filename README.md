@@ -25,6 +25,7 @@ The controller validates the scheduler image set in `numaresourcesscheduler.spec
 2. The digest belongs to an image that's available in the production registry `registry.redhat.io` and is of the same minor operator version or is the latest of the previous minor version. 
 
 If a privileged user wants to extend the allow list to include other digests, that is possible by providing a comma-separated list of SHA digests as an environment variable `SCHEDULER_IMAGE_DIGESTS` under `subscription.spec.config.env`.
+With image validation enabled, the last valid digest in `SCHEDULER_IMAGE_DIGESTS` becomes the reconciler's preferred digest when `spec.imageSpec` is explicitly empty. List the desired default last; malformed digests and empty entries are ignored. An explicitly set, non-empty `spec.imageSpec` still takes precedence and must pass image validation.
 A privileged user can completely disable the image validation by setting `SCHEDULER_IMAGE_VALIDATION` to `false` under `subscription.spec.config.env`, any other value is ignored and keeps the validation `ON`.
 
 

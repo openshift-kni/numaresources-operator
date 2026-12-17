@@ -66,7 +66,7 @@ metadata:
         }
       ]
     capabilities: Basic Install
-    createdAt: "2026-10-23T13:22:58Z"
+    createdAt: "2026-12-18T09:32:33Z"
     features.operators.openshift.io/cnf: "true"
     features.operators.openshift.io/cni: "false"
     features.operators.openshift.io/csi: "false"
@@ -342,6 +342,9 @@ spec:
       - description: RelatedObjects list of objects of interest for this operator
         displayName: Related Objects
         path: relatedObjects
+      - description: Preferred proposed scheduler image
+        displayName: Scheduler image
+        path: schedulerImage
       - description: Scheduler name to be used in pod templates
         displayName: Scheduler name
         path: schedulerName

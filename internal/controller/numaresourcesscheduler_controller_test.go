@@ -200,6 +200,46 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 		})
 	})
 
+	It("should report the defaulted image only until an explicit image is set", func(ctx context.Context) {
+		const preferredDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "", testSchedulerName, 9*time.Second)
+		initObjects := []runtime.Object{nrs}
+		initObjects = append(initObjects, fakeNodes(3, 3)...)
+		reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
+		Expect(err).ToNot(HaveOccurred())
+		reconciler.ImageValidation.Preferred = preferredDigest
+		reconciler.ImageValidation.Digests.Insert(preferredDigest)
+
+		key := client.ObjectKeyFromObject(nrs)
+		deploymentKey := client.ObjectKey{Namespace: testNamespace, Name: "secondary-scheduler"}
+		deployment := &appsv1.Deployment{}
+		preferredImage := schedulerapi.CanonicalImageBaseName + "@" + preferredDigest
+		for i := 0; i < 2; i++ {
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(reconciler.Client.Get(ctx, key, nrs)).To(Succeed())
+			Expect(nrs.Spec.SchedulerImage).To(BeEmpty())
+			Expect(nrs.Status.SchedulerImage).To(Equal(preferredImage))
+			Expect(reconciler.Client.Get(ctx, deploymentKey, deployment)).To(Succeed())
+			container := depobjupdate.FindContainerByName(deployment.Spec.Template.Spec.Containers, schedupdate.MainContainerName)
+			Expect(container).ToNot(BeNil())
+			Expect(container.Image).To(Equal(preferredImage))
+		}
+
+		explicitImage := getSchedulerTestImage()
+		nrs.Spec.SchedulerImage = explicitImage
+		Expect(reconciler.Client.Update(ctx, nrs)).To(Succeed())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(reconciler.Client.Get(ctx, key, nrs)).To(Succeed())
+		Expect(nrs.Status.SchedulerImage).To(BeEmpty())
+		Expect(nrs.Spec.SchedulerImage).To(Equal(explicitImage))
+		Expect(reconciler.Client.Get(ctx, deploymentKey, deployment)).To(Succeed())
+		container := depobjupdate.FindContainerByName(deployment.Spec.Template.Spec.Containers, schedupdate.MainContainerName)
+		Expect(container).ToNot(BeNil())
+		Expect(container.Image).To(Equal(explicitImage))
+	})
+
 	Context("with correct NRS CR", func() {
 		var nrs *nropv1.NUMAResourcesScheduler
 		var reconciler *NUMAResourcesSchedulerReconciler

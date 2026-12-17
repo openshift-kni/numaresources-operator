@@ -29,12 +29,16 @@ import (
 )
 
 const (
+	// CanonicalImageBaseName is the repository used when defaulting the scheduler image from a preferred digest.
+	CanonicalImageBaseName = "registry.redhat.io/openshift5/noderesourcetopology-scheduler-rhel9"
+
 	// SchedulerImageValidationEnvVar is the environment variable that controls whether the scheduler image validation is enabled.
 	// If it is set to "false", the scheduler image validation is disabled; any other value is considered as enabled.
 	SchedulerImageValidationEnvVar = "SCHEDULER_IMAGE_VALIDATION"
 
 	// CustomSchedulerDigestsEnvVar is the environment variable that contains a user-provided comma-separated list of SHA256
 	// digests of the scheduler images. It is used to extend the embedded digests.
+	// With validation enabled, the last valid user-provided digest is preferred when the scheduler image is empty.
 	CustomSchedulerDigestsEnvVar = "SCHEDULER_IMAGE_DIGESTS"
 )
 

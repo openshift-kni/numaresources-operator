@@ -277,6 +277,9 @@ spec:
       - description: RelatedObjects list of objects of interest for this operator
         displayName: Related Objects
         path: relatedObjects
+      - description: Preferred proposed scheduler image
+        displayName: Scheduler image
+        path: schedulerImage
       - description: Scheduler name to be used in pod templates
         displayName: Scheduler name
         path: schedulerName

@@ -223,6 +223,9 @@ spec:
                   - resource
                   type: object
                 type: array
+              schedulerImage:
+                description: Preferred proposed scheduler image
+                type: string
               schedulerName:
                 description: Scheduler name to be used in pod templates
                 type: string
