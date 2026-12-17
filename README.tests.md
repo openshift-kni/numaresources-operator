@@ -84,7 +84,7 @@ podman run -ti \
 The [CNF tests](https://github.com/openshift-kni/cnf-features-deploy/blob/master/cnf-tests/README.md) [container images](https://quay.io/repository/openshift-kni/cnf-tests) includes the E2E suite.
 While the primary source for pre-built test container image is the [numaresources-operator-tests](https://quay.io/repository/openshift-kni/numaresources-operator-tests), the CNF tests integration
 will be updated shortly after. **Running the testsuite through CNF tests is fully supported**.
-To run the suite using the CNF tests image, you can run
+To run the suite using the CNF tests image, run the following example only after the `quay.io/openshift-kni/cnf-tests:5.2.0` image is published:
 ```bash
 export CNF_TESTS_URL="quay.io/openshift-kni/cnf-tests:5.2.0"
 podman run -ti \
@@ -114,7 +114,7 @@ podman run -ti \
 	${E2E_IMAGE_URL}
 	--skip '.*reboot_required.*'
 ```
-or, with CNF tests:
+or, with CNF tests, run the following example only after the `quay.io/openshift-kni/cnf-tests:5.2.0` image is published:
 ```bash
 export CNF_TESTS_URL="quay.io/openshift-kni/cnf-tests:5.2.0"
 podman run -ti \
