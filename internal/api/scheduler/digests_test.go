@@ -43,45 +43,41 @@ func embeddedDigestsWith(extra ...string) sets.Set[string] {
 }
 
 func TestGetImageValidation(t *testing.T) {
+	t.Setenv(CustomSchedulerDigestsEnvVar, "")
 	embeddedDigests := loadEmbeddedDigests()
 	type testCase struct {
-		name      string
-		setEnvVar bool
-		envValue  string
-		expected  ImageValidation
+		name     string
+		envValue string
+		expected ImageValidation
 	}
 
 	testCases := []testCase{
 		{
-			name:      "validation enabled when env is unset",
-			setEnvVar: false,
+			name: "validation enabled when env is empty",
 			expected: ImageValidation{
 				Enabled: true,
 				Digests: embeddedDigests,
 			},
 		},
 		{
-			name:      "validation disabled when env is false",
-			setEnvVar: true,
-			envValue:  "false",
+			name:     "validation disabled when env is false",
+			envValue: "false",
 			expected: ImageValidation{
 				Enabled: false,
 				Digests: sets.New[string](),
 			},
 		},
 		{
-			name:      "validation enabled when env is true",
-			setEnvVar: true,
-			envValue:  "true",
+			name:     "validation enabled when env is true",
+			envValue: "true",
 			expected: ImageValidation{
 				Enabled: true,
 				Digests: embeddedDigests,
 			},
 		},
 		{
-			name:      "validation enabled for any value other than false",
-			setEnvVar: true,
-			envValue:  "anything",
+			name:     "validation enabled for any value other than false",
+			envValue: "anything",
 			expected: ImageValidation{
 				Enabled: true,
 				Digests: embeddedDigests,
@@ -91,12 +87,16 @@ func TestGetImageValidation(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.setEnvVar {
-				t.Setenv(SchedulerImageValidationEnvVar, tc.envValue)
+			t.Setenv(SchedulerImageValidationEnvVar, tc.envValue)
+
+			got, err := GetImageValidationData()
+			if err != nil {
+				t.Fatalf("Internal error: %v", err)
 			}
 
-			got := GetImageValidationData()
-
+			if !got.Enabled && got.Preferred != "" {
+				t.Errorf("Preferred: got=%q want empty when validation is disabled", got.Preferred)
+			}
 			if got.Enabled != tc.expected.Enabled {
 				t.Errorf("Enabled: got=%v want=%v", got.Enabled, tc.expected.Enabled)
 			}
@@ -114,11 +114,10 @@ func TestGetImageValidationWithCustomDigests(t *testing.T) {
 	)
 
 	type testCase struct {
-		name             string
-		customDigests    string
-		validationEnv    string
-		setValidationEnv bool
-		expected         ImageValidation
+		name          string
+		customDigests string
+		validationEnv string
+		expected      ImageValidation
 	}
 
 	testCases := []testCase{
@@ -126,31 +125,42 @@ func TestGetImageValidationWithCustomDigests(t *testing.T) {
 			name:          "extends embedded digests with a valid custom digest",
 			customDigests: customDigest1,
 			expected: ImageValidation{
-				Enabled: true,
-				Digests: embeddedDigestsWith(customDigest1),
+				Enabled:   true,
+				Digests:   embeddedDigestsWith(customDigest1),
+				Preferred: customDigest1,
 			},
 		},
 		{
 			name:          "accepts multiple comma-separated custom digests",
 			customDigests: customDigest1 + ", " + customDigest2,
 			expected: ImageValidation{
-				Enabled: true,
-				Digests: embeddedDigestsWith(customDigest1, customDigest2),
+				Enabled:   true,
+				Digests:   embeddedDigestsWith(customDigest1, customDigest2),
+				Preferred: customDigest2,
 			},
 		},
 		{
 			name:          "skips malformed custom digests",
 			customDigests: "not-a-digest, sha256:short, " + customDigest1,
 			expected: ImageValidation{
-				Enabled: true,
-				Digests: embeddedDigestsWith(customDigest1),
+				Enabled:   true,
+				Digests:   embeddedDigestsWith(customDigest1),
+				Preferred: customDigest1,
 			},
 		},
 		{
-			name:             "validation disabled ignores custom digests",
-			customDigests:    customDigest1,
-			setValidationEnv: true,
-			validationEnv:    "false",
+			name:          "prefers last valid digest despite trailing malformed and empty entries",
+			customDigests: customDigest1 + ", " + customDigest2 + ", sha256:short, , ",
+			expected: ImageValidation{
+				Enabled:   true,
+				Digests:   embeddedDigestsWith(customDigest1, customDigest2),
+				Preferred: customDigest2,
+			},
+		},
+		{
+			name:          "validation disabled ignores custom digests",
+			customDigests: customDigest1,
+			validationEnv: "false",
 			expected: ImageValidation{
 				Enabled: false,
 				Digests: sets.New[string](),
@@ -160,13 +170,17 @@ func TestGetImageValidationWithCustomDigests(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.setValidationEnv {
-				t.Setenv(SchedulerImageValidationEnvVar, tc.validationEnv)
-			}
+			t.Setenv(SchedulerImageValidationEnvVar, tc.validationEnv)
 			t.Setenv(CustomSchedulerDigestsEnvVar, tc.customDigests)
 
-			got := GetImageValidationData()
+			got, err := GetImageValidationData()
+			if err != nil {
+				t.Fatalf("Internal error: %v", err)
+			}
 
+			if got.Preferred != tc.expected.Preferred {
+				t.Errorf("Preferred: got=%q want=%q", got.Preferred, tc.expected.Preferred)
+			}
 			if got.Enabled != tc.expected.Enabled {
 				t.Errorf("Enabled: got=%v want=%v", got.Enabled, tc.expected.Enabled)
 			}
@@ -219,6 +233,68 @@ func TestParseCustomSchedulerDigests(t *testing.T) {
 				if got[i] != tc.expected[i] {
 					t.Errorf("index %d: got=%q want=%q", i, got[i], tc.expected[i])
 				}
+			}
+		})
+	}
+}
+
+func TestSelectPreferred(t *testing.T) {
+	const (
+		current1 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		current2 = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+		previous = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+		eus      = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+		custom1  = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+		custom2  = "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+	)
+
+	testCases := []struct {
+		name        string
+		digests     Digests
+		userDigests []string
+		expected    string
+	}{
+		{
+			name: "last custom digest overrides embedded digests",
+			digests: Digests{
+				CurrentChannel:      []string{current1, current2},
+				PreviousChannelLast: previous,
+				EUSChannelLast:      eus,
+			},
+			userDigests: []string{custom1, custom2},
+			expected:    custom2,
+		},
+		{
+			name: "last current channel digest overrides EUS and previous channel",
+			digests: Digests{
+				CurrentChannel:      []string{current1, current2},
+				PreviousChannelLast: previous,
+				EUSChannelLast:      eus,
+			},
+			expected: current2,
+		},
+		{
+			name: "EUS overrides previous channel when current channel is empty",
+			digests: Digests{
+				PreviousChannelLast: previous,
+				EUSChannelLast:      eus,
+			},
+			expected: eus,
+		},
+		{
+			name:     "previous channel is the final fallback",
+			digests:  Digests{PreviousChannelLast: previous},
+			expected: previous,
+		},
+		{
+			name: "no digests yields no preference",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := selectPreferred(tc.digests, tc.userDigests); got != tc.expected {
+				t.Errorf("Preferred: got=%q want=%q", got, tc.expected)
 			}
 		})
 	}

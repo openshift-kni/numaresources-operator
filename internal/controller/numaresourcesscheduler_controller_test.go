@@ -67,13 +67,18 @@ import (
 const testSchedulerName = "testSchedulerName"
 
 func getSchedulerTestImage() string {
-	iv := schedulerapi.GetImageValidationData()
+	iv, _ := schedulerapi.GetImageValidationData()
 	return "some/url@" + iv.Digests.UnsortedList()[0]
 }
 
 func NewFakeNUMAResourcesSchedulerReconciler(initObjects ...runtime.Object) (*NUMAResourcesSchedulerReconciler, error) {
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithStatusSubresource(&nropv1.NUMAResourcesScheduler{}).WithRuntimeObjects(initObjects...).Build()
 	schedMf, err := schedmanifests.GetManifests(testNamespace)
+	if err != nil {
+		return nil, err
+	}
+
+	iv, err := schedulerapi.GetImageValidationData()
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +92,7 @@ func NewFakeNUMAResourcesSchedulerReconciler(initObjects ...runtime.Object) (*NU
 			MinVersion:   tls.VersionTLS13,
 			CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
 		}),
-		ImageValidation: schedulerapi.GetImageValidationData(),
+		ImageValidation: iv,
 	}, nil
 }
 

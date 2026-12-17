@@ -19,8 +19,9 @@ package scheduler
 import "k8s.io/apimachinery/pkg/util/sets"
 
 type ImageValidation struct {
-	Enabled bool
-	Digests sets.Set[string]
+	Enabled   bool
+	Digests   sets.Set[string]
+	Preferred string
 }
 
 type Digests struct {

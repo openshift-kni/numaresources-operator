@@ -48,43 +48,64 @@ var (
 	sha256DigestRE = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 )
 
-func GetImageValidationData() ImageValidation {
-	val, ok := os.LookupEnv(SchedulerImageValidationEnvVar)
-	if ok && val == "false" {
+func GetImageValidationData() (ImageValidation, error) {
+	if os.Getenv(SchedulerImageValidationEnvVar) == "false" {
 		return ImageValidation{
 			Enabled: false,
 			Digests: sets.New[string](),
-		}
+		}, nil
 	}
 
-	return ImageValidation{
-		Enabled: true,
-		Digests: loadDigests(),
+	digests, preferred, err := loadDigests()
+	if err != nil {
+		return ImageValidation{
+			Enabled: false,
+			Digests: sets.New[string](),
+		}, err
 	}
+	return ImageValidation{
+		Enabled:   true,
+		Digests:   digests,
+		Preferred: preferred,
+	}, nil
 }
 
-func loadDigests() sets.Set[string] {
+func loadDigests() (sets.Set[string], string, error) {
 	var d Digests
 	if err := json.Unmarshal([]byte(digestsData), &d); err != nil {
-		panic(err)
+		return nil, "", err
 	}
 
+	userDigests := getUserImageDigests()
 	digests := sets.New(d.CurrentChannel...)
 	digests.Insert(d.PreviousChannelLast)
 	if d.EUSChannelLast != "" {
 		digests.Insert(d.EUSChannelLast)
 	}
-
-	userDigests := getUserImageDigests()
 	digests.Insert(userDigests...)
+	preferred := selectPreferred(d, userDigests)
 
 	klog.V(4).InfoS("trusted set of scheduler images",
+		"preferred", preferred,
 		"fromCurrentChannel", d.CurrentChannel,
 		"latestFromPreviousChannel", d.PreviousChannelLast,
 		"latestFromEUSChannel", d.EUSChannelLast,
 		"customDigests", userDigests)
 
-	return digests
+	return digests, preferred, nil
+}
+
+func selectPreferred(digests Digests, userDigests []string) string {
+	if len(userDigests) > 0 {
+		return userDigests[len(userDigests)-1]
+	}
+	if len(digests.CurrentChannel) > 0 {
+		return digests.CurrentChannel[len(digests.CurrentChannel)-1]
+	}
+	if digests.EUSChannelLast != "" {
+		return digests.EUSChannelLast
+	}
+	return digests.PreviousChannelLast
 }
 
 func IsValidDigest(digest string) bool {
@@ -92,8 +113,8 @@ func IsValidDigest(digest string) bool {
 }
 
 func getUserImageDigests() []string {
-	val, ok := os.LookupEnv(CustomSchedulerDigestsEnvVar)
-	if !ok {
+	val := os.Getenv(CustomSchedulerDigestsEnvVar)
+	if val == "" {
 		return []string{}
 	}
 	return parseCustomSchedulerDigests(val)
