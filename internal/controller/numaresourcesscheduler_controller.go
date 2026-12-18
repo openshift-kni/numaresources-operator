@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -143,12 +144,10 @@ func (r *NUMAResourcesSchedulerReconciler) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, nil
 	}
 
-	if r.ImageValidation.Enabled {
-		if err := validation.SchedulerImage(instance.Spec.SchedulerImage, r.ImageValidation.Digests); err != nil {
-			return r.degradeStatus(ctx, initialInstance, instance, status.ReasonInvalidSchedulerImage, err.Error())
-		}
-	} else {
-		klog.V(4).InfoS("Skipping scheduler image validation. To enable it unset the environment variable", "object", req.NamespacedName, "envvar", schedulerapi.SchedulerImageValidationEnvVar)
+	detected, err := imageSpecNormalize(instance, r.ImageValidation)
+	instance.Status.SchedulerImage = detected
+	if err != nil {
+		return r.degradeStatus(ctx, initialInstance, instance, status.ReasonInvalidSchedulerImage, err.Error())
 	}
 
 	step := r.reconcileResource(ctx, instance)
@@ -318,6 +317,21 @@ func (r *NUMAResourcesSchedulerReconciler) computeSchedulerReplicas(ctx context.
 	return ptr.To(replicaCount), nil
 }
 
+func imageSpecNormalize(instance *nropv1.NUMAResourcesScheduler, iv schedulerapi.ImageValidation) (string, error) {
+	if instance.Spec.SchedulerImage == "" {
+		if iv.Preferred == "" {
+			return "", errors.New("missing both preferred image and user preference")
+		}
+		instance.Spec.SchedulerImage = schedulerapi.CanonicalImageBaseName + "@" + iv.Preferred
+		return instance.Spec.SchedulerImage, nil
+	}
+	if !iv.Enabled {
+		klog.V(4).InfoS("Skipping scheduler image validation. To enable it unset the environment variable", "object", klog.KObj(instance), "envvar", schedulerapi.SchedulerImageValidationEnvVar)
+		return "", nil
+	}
+	return "", validation.SchedulerImage(instance.Spec.SchedulerImage, iv.Digests)
+}
+
 func (r *NUMAResourcesSchedulerReconciler) syncNUMASchedulerResources(ctx context.Context, instance *nropv1.NUMAResourcesScheduler) (nropv1.NUMAResourcesSchedulerStatus, error) {
 	klog.V(4).Info("SchedulerSync start")
 	defer klog.V(4).Info("SchedulerSync stop")
@@ -346,10 +360,10 @@ func (r *NUMAResourcesSchedulerReconciler) syncNUMASchedulerResources(ctx contex
 	}
 
 	schedStatus := *instance.Status.DeepCopy()
-	schedStatus.SchedulerName = schedSpec.SchedulerName
 	schedStatus.CacheResyncPeriod = &metav1.Duration{
 		Duration: cacheResyncPeriod,
 	}
+	schedStatus.SchedulerName = schedSpec.SchedulerName
 
 	schedStatus.Conditions = updateDedicatedInformerCondition(schedStatus.Conditions, instance.Generation, schedSpec)
 

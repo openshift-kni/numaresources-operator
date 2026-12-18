@@ -67,13 +67,18 @@ import (
 const testSchedulerName = "testSchedulerName"
 
 func getSchedulerTestImage() string {
-	iv := schedulerapi.GetImageValidationData()
+	iv, _ := schedulerapi.GetImageValidationData()
 	return "some/url@" + iv.Digests.UnsortedList()[0]
 }
 
 func NewFakeNUMAResourcesSchedulerReconciler(initObjects ...runtime.Object) (*NUMAResourcesSchedulerReconciler, error) {
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithStatusSubresource(&nropv1.NUMAResourcesScheduler{}).WithRuntimeObjects(initObjects...).Build()
 	schedMf, err := schedmanifests.GetManifests(testNamespace)
+	if err != nil {
+		return nil, err
+	}
+
+	iv, err := schedulerapi.GetImageValidationData()
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +92,7 @@ func NewFakeNUMAResourcesSchedulerReconciler(initObjects ...runtime.Object) (*NU
 			MinVersion:   tls.VersionTLS13,
 			CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
 		}),
-		ImageValidation: schedulerapi.GetImageValidationData(),
+		ImageValidation: iv,
 	}, nil
 }
 
@@ -143,13 +148,21 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 			It("should degrade status when image is not pinned by SHA256 digest", func(ctx context.Context) {
 				image := "some/url:v4.22.0"
 				nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", image, testSchedulerName, 9*time.Second)
-				reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(nrs)
+				initObjects := []runtime.Object{nrs}
+				initObjects = append(initObjects, fakeNodes(3, 3)...)
+				reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
 				Expect(err).ToNot(HaveOccurred())
+				Expect(reconciler.ImageValidation.Preferred).ToNot(BeEmpty())
 				key := client.ObjectKeyFromObject(nrs)
 				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				Expect(err).ToNot(HaveOccurred())
 
 				Expect(reconciler.Client.Get(ctx, key, nrs)).To(Succeed())
+				Expect(nrs.Spec.SchedulerImage).To(Equal(image))
+				Expect(nrs.Status.SchedulerImage).To(BeEmpty())
+				deployments := &appsv1.DeploymentList{}
+				Expect(reconciler.Client.List(ctx, deployments)).To(Succeed())
+				Expect(deployments.Items).To(BeEmpty())
 				degradedCondition := getConditionByType(nrs.Status.Conditions, status.ConditionDegraded)
 				Expect(degradedCondition.Status).To(Equal(metav1.ConditionTrue))
 				Expect(degradedCondition.Reason).To(Equal(status.ReasonInvalidSchedulerImage))
@@ -159,13 +172,21 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 			It("should degrade status when image is pinned by untrusted SHA256 digest", func(ctx context.Context) {
 				image := "some/url@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 				nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", image, testSchedulerName, 9*time.Second)
-				reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(nrs)
+				initObjects := []runtime.Object{nrs}
+				initObjects = append(initObjects, fakeNodes(3, 3)...)
+				reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
 				Expect(err).ToNot(HaveOccurred())
+				Expect(reconciler.ImageValidation.Preferred).ToNot(BeEmpty())
 				key := client.ObjectKeyFromObject(nrs)
 				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				Expect(err).ToNot(HaveOccurred())
 
 				Expect(reconciler.Client.Get(ctx, key, nrs)).To(Succeed())
+				Expect(nrs.Spec.SchedulerImage).To(Equal(image))
+				Expect(nrs.Status.SchedulerImage).To(BeEmpty())
+				deployments := &appsv1.DeploymentList{}
+				Expect(reconciler.Client.List(ctx, deployments)).To(Succeed())
+				Expect(deployments.Items).To(BeEmpty())
 				degradedCondition := getConditionByType(nrs.Status.Conditions, status.ConditionDegraded)
 				Expect(degradedCondition.Status).To(Equal(metav1.ConditionTrue))
 				Expect(degradedCondition.Reason).To(Equal(status.ReasonInvalidSchedulerImage))
@@ -194,6 +215,54 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 			})
 		})
 	})
+
+	// TODO: test an empty image with no preferred digest, with validation enabled and disabled.
+	// Expect an actionable missing-image diagnostic, degraded status, and no Deployment creation.
+	DescribeTable("should report the defaulted image only until an explicit image is set", func(ctx context.Context, validationEnabled bool) {
+		const preferredDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "", testSchedulerName, 9*time.Second)
+		initObjects := []runtime.Object{nrs}
+		initObjects = append(initObjects, fakeNodes(3, 3)...)
+		reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
+		Expect(err).ToNot(HaveOccurred())
+		reconciler.ImageValidation.Preferred = preferredDigest
+		reconciler.ImageValidation.Digests.Insert(preferredDigest)
+
+		key := client.ObjectKeyFromObject(nrs)
+		deploymentKey := client.ObjectKey{Namespace: testNamespace, Name: "secondary-scheduler"}
+		deployment := &appsv1.Deployment{}
+		preferredImage := schedulerapi.CanonicalImageBaseName + "@" + preferredDigest
+		for i := 0; i < 2; i++ {
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(reconciler.Client.Get(ctx, key, nrs)).To(Succeed())
+			Expect(nrs.Spec.SchedulerImage).To(BeEmpty())
+			Expect(nrs.Status.SchedulerImage).To(Equal(preferredImage))
+			Expect(reconciler.Client.Get(ctx, deploymentKey, deployment)).To(Succeed())
+			container := depobjupdate.FindContainerByName(deployment.Spec.Template.Spec.Containers, schedupdate.MainContainerName)
+			Expect(container).ToNot(BeNil())
+			Expect(container.Image).To(Equal(preferredImage))
+		}
+
+		explicitImage := getSchedulerTestImage()
+		nrs.Spec.SchedulerImage = explicitImage
+		Expect(reconciler.Client.Update(ctx, nrs)).To(Succeed())
+		if !validationEnabled {
+			reconciler.ImageValidation = schedulerapi.ImageValidation{Enabled: false}
+		}
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(reconciler.Client.Get(ctx, key, nrs)).To(Succeed())
+		Expect(nrs.Status.SchedulerImage).To(BeEmpty())
+		Expect(nrs.Spec.SchedulerImage).To(Equal(explicitImage))
+		Expect(reconciler.Client.Get(ctx, deploymentKey, deployment)).To(Succeed())
+		container := depobjupdate.FindContainerByName(deployment.Spec.Template.Spec.Containers, schedupdate.MainContainerName)
+		Expect(container).ToNot(BeNil())
+		Expect(container.Image).To(Equal(explicitImage))
+	},
+		Entry("with validation enabled for the explicit image", true),
+		Entry("with validation disabled for the explicit image", false),
+	)
 
 	Context("with correct NRS CR", func() {
 		var nrs *nropv1.NUMAResourcesScheduler
