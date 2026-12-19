@@ -1,5 +1,5 @@
 # Do not modify the manager 'key' value: 'manager'
 - key: manager
   source: quay.io/openshift-kni/numaresources-operator:4.22.999-snapshot
-  target: quay.io/redhat-user-workloads/telco-5g-tenant/numaresources-operator-4-22@sha256:b9594446b8650ca48990fa0af7739f13211799d5932d3ef053b828dd001d170f
+  target: quay.io/redhat-user-workloads/telco-5g-tenant/numaresources-operator-4-22@sha256:b1d7d057686ab11f331758882943483110936ad7cf47b70fc0b442f68d49ccc2
 
