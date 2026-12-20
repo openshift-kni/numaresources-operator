@@ -58,6 +58,7 @@ import (
 	nropv1alpha1 "github.com/openshift-kni/numaresources-operator/api/numaresourcesoperator/v1alpha1"
 	"github.com/openshift-kni/numaresources-operator/controllers"
 	"github.com/openshift-kni/numaresources-operator/internal/api/features"
+	schedulerapi "github.com/openshift-kni/numaresources-operator/internal/api/scheduler"
 	intkloglevel "github.com/openshift-kni/numaresources-operator/internal/kloglevel"
 	"github.com/openshift-kni/numaresources-operator/internal/platforminfo"
 	"github.com/openshift-kni/numaresources-operator/pkg/hash"
@@ -264,7 +265,7 @@ func main() {
 			&corev1.ConfigMap{}: {
 				Namespaces: map[string]cache.Config{
 					namespace: {},
-					controller.HyperShiftKubeletConfigConfigMapNamespace: {},
+					controllers.HyperShiftKubeletConfigConfigMapNamespace: {},
 				},
 			},
 		}
@@ -354,6 +355,11 @@ func main() {
 		}
 		klog.InfoS("manifests loaded", "component", "Scheduler")
 
+		iv := schedulerapi.GetImageValidationData()
+		if !iv.Enabled {
+			klog.InfoS("scheduler image validation is disabled. To enable it unset the environment variable", "controller", "NUMAResourcesScheduler", "envvar", schedulerapi.SchedulerImageValidationEnvVar)
+		}
+
 		if err = (&controllers.NUMAResourcesSchedulerReconciler{
 			Client:             mgr.GetClient(),
 			Scheme:             mgr.GetScheme(),
@@ -361,6 +367,7 @@ func main() {
 			Namespace:          namespace,
 			AutodetectReplicas: info.NodeCount,
 			PlatformInfo:       platforminfo.New(clusterPlatform, clusterPlatformVersion),
+			ImageValidation:    iv,
 		}).SetupWithManager(mgr); err != nil {
 			klog.ErrorS(err, "unable to create controller", "controller", "NUMAResourcesScheduler")
 			os.Exit(1)
