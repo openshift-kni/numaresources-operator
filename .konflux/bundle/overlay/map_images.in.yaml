@@ -2,3 +2,6 @@
 - key: manager
   staging: registry.stage.redhat.io/openshift5/numaresources-rhel9-operator
   production: registry.redhat.io/openshift5/numaresources-rhel9-operator
+- key: noderesourcetopology-scheduler
+  staging: registry.stage.redhat.io/openshift5/noderesourcetopology-scheduler-rhel9
+  production: registry.redhat.io/openshift5/noderesourcetopology-scheduler-rhel9

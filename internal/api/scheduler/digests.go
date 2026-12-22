@@ -29,6 +29,9 @@ import (
 )
 
 const (
+	// SchedulerImageRelatedEnvVar contains the full scheduler pull specification supplied by the bundle.
+	SchedulerImageRelatedEnvVar = "SCHEDULER_IMAGE_RELATED"
+
 	// SchedulerImageValidationEnvVar is the environment variable that controls whether the scheduler image validation is enabled.
 	// If it is set to "false", the scheduler image validation is disabled; any other value is considered as enabled.
 	SchedulerImageValidationEnvVar = "SCHEDULER_IMAGE_VALIDATION"
@@ -48,25 +51,36 @@ var (
 	sha256DigestRE = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 )
 
-func GetImageValidationData() ImageValidation {
-	val, ok := os.LookupEnv(SchedulerImageValidationEnvVar)
-	if ok && val == "false" {
+func GetImageValidationData() (ImageValidation, error) {
+	digests, err := loadDigests()
+	if err != nil {
 		return ImageValidation{
 			Enabled: false,
 			Digests: sets.New[string](),
-		}
+		}, err
+	}
+
+	// no need to distinguish "not set" from "empty"
+	preferred := os.Getenv(SchedulerImageRelatedEnvVar)
+	if os.Getenv(SchedulerImageValidationEnvVar) == "false" {
+		return ImageValidation{
+			Enabled:   false,
+			Digests:   sets.New[string](),
+			Preferred: preferred, // should always be reported, if present
+		}, nil
 	}
 
 	return ImageValidation{
-		Enabled: true,
-		Digests: loadDigests(),
-	}
+		Enabled:   true,
+		Digests:   digests,
+		Preferred: preferred,
+	}, nil
 }
 
-func loadDigests() sets.Set[string] {
+func loadDigests() (sets.Set[string], error) {
 	var d Digests
 	if err := json.Unmarshal([]byte(digestsData), &d); err != nil {
-		panic(err)
+		return nil, err
 	}
 
 	digests := sets.New(d.CurrentChannel...)
@@ -74,7 +88,6 @@ func loadDigests() sets.Set[string] {
 	if d.EUSChannelLast != "" {
 		digests.Insert(d.EUSChannelLast)
 	}
-
 	userDigests := getUserImageDigests()
 	digests.Insert(userDigests...)
 
@@ -84,7 +97,7 @@ func loadDigests() sets.Set[string] {
 		"latestFromEUSChannel", d.EUSChannelLast,
 		"customDigests", userDigests)
 
-	return digests
+	return digests, nil
 }
 
 func IsValidDigest(digest string) bool {
@@ -93,7 +106,7 @@ func IsValidDigest(digest string) bool {
 
 func getUserImageDigests() []string {
 	val, ok := os.LookupEnv(CustomSchedulerDigestsEnvVar)
-	if !ok {
+	if !ok || val == "" {
 		return []string{}
 	}
 	return parseCustomSchedulerDigests(val)

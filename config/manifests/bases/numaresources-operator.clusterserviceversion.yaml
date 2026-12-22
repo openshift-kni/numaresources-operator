@@ -274,6 +274,10 @@ spec:
       - description: Deployment of the secondary scheduler, namespaced name
         displayName: Scheduler deployment
         path: deployment
+      - description: Preferred scheduler image, used when the spec scheduler image
+          is empty.
+        displayName: Scheduler image
+        path: preferredSchedulerImage
       - description: RelatedObjects list of objects of interest for this operator
         displayName: Related Objects
         path: relatedObjects
