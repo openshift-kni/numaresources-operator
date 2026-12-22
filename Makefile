@@ -58,6 +58,10 @@ CRD_MACHINE_CONFIG_POOL_URL ?= "https://raw.githubusercontent.com/openshift/mach
 CRD_KUBELET_CONFIG_URL ?= https://raw.githubusercontent.com/openshift/machine-config-operator/master/install/0000_80_machine-config-operator_01_kubeletconfig.crd.yaml
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 ENVTEST_K8S_VERSION = 1.27
+# Full patch version matching the GitHub release tag (envtest-v<version>).
+# If ENVTEST_K8S_VERSION already contains a patch version (e.g. 1.27.1), use it as-is;
+# otherwise append .1 (e.g. 1.27 -> 1.27.1).
+ENVTEST_K8S_PATCH_VERSION ?= $(if $(word 3,$(subst ., ,$(ENVTEST_K8S_VERSION))),$(ENVTEST_K8S_VERSION),$(ENVTEST_K8S_VERSION).1)
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
@@ -131,16 +135,16 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
-test: manifests generate fmt vet envtest ## Run tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./... -coverprofile cover.out
+test: manifests generate fmt vet envtest-assets ## Run tests.
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use -i $(ENVTEST_K8S_VERSION) -p path)" go test ./... -coverprofile cover.out
 
 test-unit: test-unit-pkgs test-controllers
 
 test-unit-pkgs:
 	go test ./api/... ./pkg/... ./rte/pkg/... ./internal/...
 
-test-controllers: envtest
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./controllers/...
+test-controllers: envtest-assets
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use -i $(ENVTEST_K8S_VERSION) -p path)" go test ./controllers/...
 
 test-e2e: build-e2e-all
 	ENABLE_SCHED_TESTS=true hack/run-test-e2e.sh
@@ -299,6 +303,19 @@ ENVTEST = $(shell pwd)/bin/setup-envtest
 envtest: ## Download envtest-setup locally if necessary.
 	# this is the last version before the bump golang 1.20 -> 1.22. We want to avoid the go.mod version format changes - for now.
 	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.0.0-20230927023946-553bd00cfec5)
+
+ENVTEST_ASSETS_URL ?= https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v$(ENVTEST_K8S_PATCH_VERSION)/envtest-v$(ENVTEST_K8S_PATCH_VERSION)-$(shell go env GOOS)-$(shell go env GOARCH).tar.gz
+.PHONY: envtest-assets
+envtest-assets: envtest ## Download and sideload envtest assets from GitHub releases (avoids GCS 401).
+	@$(ENVTEST) use -i $(ENVTEST_K8S_VERSION) > /dev/null 2>&1 || { \
+	set -e ;\
+	if [ -n "$${ENVTEST_INSTALLED_ONLY}" ]; then \
+		echo "ERROR: envtest assets for K8s $(ENVTEST_K8S_VERSION) not found locally and ENVTEST_INSTALLED_ONLY is set" >&2 ;\
+		exit 1 ;\
+	fi ;\
+	echo "Sideloading envtest assets v$(ENVTEST_K8S_PATCH_VERSION) from GitHub..." ;\
+	curl -sSL "$(ENVTEST_ASSETS_URL)" | $(ENVTEST) sideload $(ENVTEST_K8S_PATCH_VERSION) ;\
+	}
 
 # go-install-tool will 'go get' any package $2 and install it to $1.
 define go-install-tool
