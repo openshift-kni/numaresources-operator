@@ -48,6 +48,7 @@ import (
 
 	nropv1 "github.com/openshift-kni/numaresources-operator/api/v1"
 	"github.com/openshift-kni/numaresources-operator/internal/api/annotations"
+	schedulerapi "github.com/openshift-kni/numaresources-operator/internal/api/scheduler"
 	testobjs "github.com/openshift-kni/numaresources-operator/internal/objects"
 	"github.com/openshift-kni/numaresources-operator/internal/platforminfo"
 	"github.com/openshift-kni/numaresources-operator/pkg/hash"
@@ -64,6 +65,11 @@ import (
 
 const testSchedulerName = "testSchedulerName"
 
+func getSchedulerTestImage() string {
+	iv := schedulerapi.GetImageValidationData()
+	return "some/url@" + iv.Digests.UnsortedList()[0]
+}
+
 func NewFakeNUMAResourcesSchedulerReconciler(initObjects ...runtime.Object) (*NUMAResourcesSchedulerReconciler, error) {
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithStatusSubresource(&nropv1.NUMAResourcesScheduler{}).WithRuntimeObjects(initObjects...).Build()
 	schedMf, err := schedmanifests.GetManifests(testNamespace)
@@ -76,6 +82,7 @@ func NewFakeNUMAResourcesSchedulerReconciler(initObjects ...runtime.Object) (*NU
 		Scheme:             scheme.Scheme,
 		SchedulerManifests: schedMf,
 		Namespace:          testNamespace,
+		ImageValidation:    schedulerapi.GetImageValidationData(),
 	}, nil
 }
 
@@ -98,14 +105,14 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 	Context("with unexpected NRS CR name", func() {
 		It("should updated the CR condition to degraded", func() {
-			nrs := testobjs.NewNUMAResourcesScheduler("test", "some/url:latest", testSchedulerName, 9*time.Second)
+			nrs := testobjs.NewNUMAResourcesScheduler("test", getSchedulerTestImage(), testSchedulerName, 9*time.Second)
 			verifyDegradedCondition(nrs, status.ConditionTypeIncorrectNUMAResourcesSchedulerResourceName)
 		})
 	})
 
 	Context("with status conditions updates", func() {
 		It("should fix degraded condition on progressing scheduler", func() {
-			nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 9*time.Second)
+			nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 9*time.Second)
 			reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(nrs)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -140,6 +147,61 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 			progressingCondition := getConditionByType(nrs.Status.Conditions, status.ConditionProgressing)
 			Expect(progressingCondition.Status).To(Equal(metav1.ConditionTrue), "scheduler not reported Progressing: %v", nrs.Status.Conditions)
 		})
+
+		When("scheduler image validation is enabled - default case", func() {
+			It("should degrade status when image is not pinned by SHA256 digest", func(ctx context.Context) {
+				image := "some/url:v4.22.0"
+				nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", image, testSchedulerName, 9*time.Second)
+				reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(nrs)
+				Expect(err).ToNot(HaveOccurred())
+				key := client.ObjectKeyFromObject(nrs)
+				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(err).ToNot(HaveOccurred())
+
+				Expect(reconciler.Client.Get(ctx, key, nrs)).To(Succeed())
+				degradedCondition := getConditionByType(nrs.Status.Conditions, status.ConditionDegraded)
+				Expect(degradedCondition.Status).To(Equal(metav1.ConditionTrue))
+				Expect(degradedCondition.Reason).To(Equal(status.ReasonInvalidSchedulerImage))
+				Expect(degradedCondition.Message).To(ContainSubstring("image %q must be referenced by digest, not by tag", image))
+			})
+
+			It("should degrade status when image is pinned by untrusted SHA256 digest", func(ctx context.Context) {
+				image := "some/url@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+				nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", image, testSchedulerName, 9*time.Second)
+				reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(nrs)
+				Expect(err).ToNot(HaveOccurred())
+				key := client.ObjectKeyFromObject(nrs)
+				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(err).ToNot(HaveOccurred())
+
+				Expect(reconciler.Client.Get(ctx, key, nrs)).To(Succeed())
+				degradedCondition := getConditionByType(nrs.Status.Conditions, status.ConditionDegraded)
+				Expect(degradedCondition.Status).To(Equal(metav1.ConditionTrue))
+				Expect(degradedCondition.Reason).To(Equal(status.ReasonInvalidSchedulerImage))
+				Expect(degradedCondition.Message).To(ContainSubstring("is not in the trusted list"))
+			})
+		})
+
+		When("scheduler image validation is OFF", func() {
+			It("should NOT degrade status when image digest is not found among trusted digests", func(ctx context.Context) {
+				testSHA := "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+				nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url@"+testSHA, testSchedulerName, 9*time.Second)
+				initObjects := []runtime.Object{nrs}
+				initObjects = append(initObjects, fakeNodes(3, 3)...)
+				reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
+				Expect(err).ToNot(HaveOccurred())
+
+				reconciler.ImageValidation.Enabled = false
+
+				key := client.ObjectKeyFromObject(nrs)
+				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(err).ToNot(HaveOccurred())
+
+				Expect(reconciler.Client.Get(ctx, key, nrs)).To(Succeed())
+				degradedCondition := getConditionByType(nrs.Status.Conditions, status.ConditionDegraded)
+				Expect(degradedCondition.Status).To(Equal(metav1.ConditionFalse))
+			})
+		})
 	})
 
 	Context("with correct NRS CR", func() {
@@ -149,7 +211,7 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 		BeforeEach(func() {
 			var err error
-			nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+			nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 			initObjects := []runtime.Object{nrs}
 			initObjects = append(initObjects, fakeNodes(numOfMasters, 3)...)
 			reconciler, err = NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
@@ -827,7 +889,7 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 		BeforeEach(func() {
 			var err error
-			nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+			nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 			initObjects := []runtime.Object{nrs}
 			initObjects = append(initObjects, fakeNodes(numOfMasters, 3)...)
 			reconciler, err = NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
@@ -919,7 +981,7 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 			DescribeTable("should configure by default the informerMode to the expected when field is not set", func(reconcilerPlatInfo platforminfo.PlatformInfo, expectedInformer string) {
 				var err error
-				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 				initObjects := []runtime.Object{nrs}
 				initObjects = append(initObjects, fakeNodes(numOfMasters, 3)...)
 				reconciler, err = NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
@@ -957,7 +1019,7 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 			DescribeTable("should preserve informerMode value if set", func(reconcilerPlatInfo platforminfo.PlatformInfo) {
 				var err error
-				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 				infMode := nropv1.SchedulerInformerDedicated
 				nrs.Spec.SchedulerInformer = &infMode
 				initObjects := []runtime.Object{nrs}
@@ -984,7 +1046,7 @@ var _ = Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 			DescribeTable("should allow to update the informerMode to be Dedicated after an overridden default", func(reconcilerPlatInfo platforminfo.PlatformInfo) {
 				var err error
-				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 				initObjects := []runtime.Object{nrs}
 				initObjects = append(initObjects, fakeNodes(numOfMasters, 3)...)
 				reconciler, err = NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
@@ -1112,7 +1174,7 @@ var _ = Describe("Test computeSchedulerReplicas", func() {
 		}
 		DescribeTable(
 			"should not allow more replicas than the number of nodes", func(ctx context.Context, tc testCase) {
-				nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+				nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 				nrs.Spec.Replicas = tc.explicitReplicas
 				initObjects := []runtime.Object{nrs}
 				initObjects = append(initObjects, fakeNodes(tc.numControlPlane, tc.numWorker)...)
@@ -1201,7 +1263,7 @@ var _ = Describe("Test computeSchedulerReplicas", func() {
 		)
 
 		It("should degrade when nodes are scaled down with higher number of explicit replicas", func(ctx context.Context) {
-			nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+			nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 			initialReplicas := int32(3)
 			nrs.Spec.Replicas = ptr.To(initialReplicas)
 			initObjects := []runtime.Object{nrs}
