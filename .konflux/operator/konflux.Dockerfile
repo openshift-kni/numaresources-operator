@@ -12,7 +12,7 @@ ENV GOTAGS="strictfipsruntime,no_openssl"
 # Build
 RUN make binary-all
 
-FROM registry.redhat.io/ubi9/ubi-minimal-pqc:latest@sha256:997d9371fcf2630a422e1ea906025ef2fa1dda2a7b8b359482ca2af72f6b4005
+FROM registry.redhat.io/ubi9/ubi-minimal-pqc:latest@sha256:cb64f36e60a5774d1d17f4553ee4661351b6eea5560844927b54b6d604dc32a5
 
 ARG OPENSHIFT_VERSION
 
