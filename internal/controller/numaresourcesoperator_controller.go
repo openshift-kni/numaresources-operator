@@ -573,6 +573,10 @@ func (r *NUMAResourcesOperatorReconciler) syncNUMAResourcesOperatorResources(ctx
 	dsPoolPairs := []poolDaemonSet{}
 
 	// using a slice of poolDaemonSet instead of a map because Go maps assignment order is not consistent and non-deterministic
+	err = rteupdate.DaemonSetSecurityContext(r.RTEManifests.Core.DaemonSet)
+	if err != nil {
+		return dsPoolPairs, fmt.Errorf("failed to update RTE security context: %w", err)
+	}
 	err = rteupdate.DaemonSetUserImageSettings(r.RTEManifests.Core.DaemonSet, instance.Spec.ExporterImage, r.Images.Preferred(), r.ImagePullPolicy)
 	if err != nil {
 		return dsPoolPairs, err
@@ -581,6 +585,10 @@ func (r *NUMAResourcesOperatorReconciler) syncNUMAResourcesOperatorResources(ctx
 	err = rteupdate.DaemonSetPauseContainerSettings(r.RTEManifests.Core.DaemonSet)
 	if err != nil {
 		return dsPoolPairs, err
+	}
+	err = rteupdate.DaemonSetVolumeMountsAccess(r.RTEManifests.Core.DaemonSet)
+	if err != nil {
+		return dsPoolPairs, fmt.Errorf("failed to update RTE volume mounts: %w", err)
 	}
 
 	err = loglevel.UpdatePodSpec(&r.RTEManifests.Core.DaemonSet.Spec.Template.Spec, manifests.ContainerNameRTE, instance.Spec.LogLevel)
