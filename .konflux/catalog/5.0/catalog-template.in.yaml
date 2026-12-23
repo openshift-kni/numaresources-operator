@@ -25,8 +25,12 @@ entries:
       - name: numaresources-operator.v4.22.3
         replaces: numaresources-operator.v4.22.2
         skipRange: '>=4.20.0 <4.22.3'
-      - name: numaresources-operator.v5.0.0
+      # v4.22.4
+      - name: numaresources-operator.v4.22.4
         replaces: numaresources-operator.v4.22.3
+        skipRange: '>=4.20.0 <4.22.4'
+      - name: numaresources-operator.v5.0.0
+        replaces: numaresources-operator.v4.22.4
         skipRange: '>=4.22.0 <5.0.0'
       # v5.0.1
       - name: numaresources-operator.v5.0.1
@@ -55,6 +59,10 @@ entries:
       - name: numaresources-operator.v4.22.3
         replaces: numaresources-operator.v4.22.2
         skipRange: '>=4.20.0 <4.22.3'
+      # v4.22.4
+      - name: numaresources-operator.v4.22.4
+        replaces: numaresources-operator.v4.22.3
+        skipRange: '>=4.20.0 <4.22.4'
     name: "4.22"
     package: numaresources-operator
     schema: olm.channel
@@ -83,6 +91,9 @@ entries:
     schema: olm.bundle
   # v4.22.3 bundle
   - image: registry.redhat.io/openshift4/numaresources-operator-bundle@sha256:1910a6c071af7c471b03dd2ad83d7e5d31483f105f8954d64ff268cff33f95cd
+    schema: olm.bundle
+  # v4.22.4 bundle
+  - image: registry.redhat.io/openshift4/numaresources-operator-bundle@sha256:b1dd552ddf5c885625192b25c7eda8b3e57ea39e12dcc394de40fd03467c9a21
     schema: olm.bundle
   # v5.0.0 bundle
   - image: registry.redhat.io/openshift5/numaresources-operator-bundle@sha256:29088e027a235f39ea7256497d4b3e98cdf94c7ac67584b06a03cd2c65e19f53
