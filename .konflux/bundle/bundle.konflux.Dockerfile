@@ -2,7 +2,7 @@
 
 # yq is required for merging the yaml files
 # Run the overlay in a container
-FROM quay.io/konflux-ci/yq:latest@sha256:99e567db01fdf851c8ecdc4f5513538e49a3e2f4d823113122738ba6927da76c AS overlay
+FROM quay.io/konflux-ci/yq:latest@sha256:7ef0e0d0dd7f48b17b3b626bc27f3da902b34c3757a22d27a36ba1f02db7dfb5 AS overlay
 
 # Set work dir
 WORKDIR /tmp
