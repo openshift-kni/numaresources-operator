@@ -143,12 +143,9 @@ func (r *NUMAResourcesSchedulerReconciler) Reconcile(ctx context.Context, req ct
 		return ctrl.Result{}, nil
 	}
 
-	if r.ImageValidation.Enabled {
-		if err := validation.SchedulerImage(instance.Spec.SchedulerImage, r.ImageValidation.Digests); err != nil {
-			return r.degradeStatus(ctx, initialInstance, instance, status.ReasonInvalidSchedulerImage, err.Error())
-		}
-	} else {
-		klog.V(4).InfoS("Skipping scheduler image validation. To enable it unset the environment variable", "object", req.NamespacedName, "envvar", schedulerapi.SchedulerImageValidationEnvVar)
+	instance.Status.PreferredSchedulerImage = r.ImageValidation.Preferred
+	if err := imageSpecNormalize(instance, r.ImageValidation); err != nil {
+		return r.degradeStatus(ctx, initialInstance, instance, status.ReasonInvalidSchedulerImage, err.Error())
 	}
 
 	step := r.reconcileResource(ctx, instance)
@@ -316,6 +313,17 @@ func (r *NUMAResourcesSchedulerReconciler) computeSchedulerReplicas(ctx context.
 	klog.V(2).InfoS("final scheduler replicas", "platform", r.PlatformInfo.Platform, "nodeRole", nodeRoleDescription, "replicas", replicaCount)
 
 	return ptr.To(replicaCount), nil
+}
+
+func imageSpecNormalize(instance *nropv1.NUMAResourcesScheduler, iv schedulerapi.ImageValidation) error {
+	if instance.Spec.SchedulerImage == "" {
+		instance.Spec.SchedulerImage = iv.Preferred
+	}
+	if !iv.Enabled {
+		klog.V(4).InfoS("Skipping scheduler image validation. To enable it unset the environment variable", "object", klog.KObj(instance), "envvar", schedulerapi.SchedulerImageValidationEnvVar)
+		return nil
+	}
+	return validation.SchedulerImage(instance.Spec.SchedulerImage, iv.Digests)
 }
 
 func (r *NUMAResourcesSchedulerReconciler) syncNUMASchedulerResources(ctx context.Context, instance *nropv1.NUMAResourcesScheduler) (nropv1.NUMAResourcesSchedulerStatus, error) {

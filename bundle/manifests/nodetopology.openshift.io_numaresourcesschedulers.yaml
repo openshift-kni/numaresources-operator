@@ -199,6 +199,10 @@ spec:
                   namespace:
                     type: string
                 type: object
+              preferredSchedulerImage:
+                description: Preferred scheduler image, used when the spec scheduler
+                  image is empty.
+                type: string
               relatedObjects:
                 description: RelatedObjects list of objects of interest for this operator
                 items:

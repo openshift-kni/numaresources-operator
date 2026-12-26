@@ -43,45 +43,43 @@ func embeddedDigestsWith(extra ...string) sets.Set[string] {
 }
 
 func TestGetImageValidation(t *testing.T) {
+	// ensure no env var is inherited from the global env
+	t.Setenv(SchedulerImageRelatedEnvVar, "")
+	t.Setenv(CustomSchedulerDigestsEnvVar, "")
 	embeddedDigests := loadEmbeddedDigests()
 	type testCase struct {
-		name      string
-		setEnvVar bool
-		envValue  string
-		expected  ImageValidation
+		name     string
+		envValue string
+		expected ImageValidation
 	}
 
 	testCases := []testCase{
 		{
-			name:      "validation enabled when env is unset",
-			setEnvVar: false,
+			name: "validation enabled when env is empty",
 			expected: ImageValidation{
 				Enabled: true,
 				Digests: embeddedDigests,
 			},
 		},
 		{
-			name:      "validation disabled when env is false",
-			setEnvVar: true,
-			envValue:  "false",
+			name:     "validation disabled when env is 'false'",
+			envValue: "false",
 			expected: ImageValidation{
 				Enabled: false,
 				Digests: sets.New[string](),
 			},
 		},
 		{
-			name:      "validation enabled when env is true",
-			setEnvVar: true,
-			envValue:  "true",
+			name:     "validation enabled when env is 'true'",
+			envValue: "true",
 			expected: ImageValidation{
 				Enabled: true,
 				Digests: embeddedDigests,
 			},
 		},
 		{
-			name:      "validation enabled for any value other than false",
-			setEnvVar: true,
-			envValue:  "anything",
+			name:     "validation enabled for any value other than 'false'",
+			envValue: "anything",
 			expected: ImageValidation{
 				Enabled: true,
 				Digests: embeddedDigests,
@@ -91,12 +89,16 @@ func TestGetImageValidation(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.setEnvVar {
-				t.Setenv(SchedulerImageValidationEnvVar, tc.envValue)
+			t.Setenv(SchedulerImageValidationEnvVar, tc.envValue)
+
+			got, err := GetImageValidationData()
+			if err != nil {
+				t.Fatalf("Internal error: %v", err)
 			}
 
-			got := GetImageValidationData()
-
+			if got.Preferred != "" {
+				t.Errorf("Preferred: got=%q want no preference without a related image", got.Preferred)
+			}
 			if got.Enabled != tc.expected.Enabled {
 				t.Errorf("Enabled: got=%v want=%v", got.Enabled, tc.expected.Enabled)
 			}
@@ -108,17 +110,19 @@ func TestGetImageValidation(t *testing.T) {
 }
 
 func TestGetImageValidationWithCustomDigests(t *testing.T) {
+	t.Setenv(SchedulerImageRelatedEnvVar, "")
 	const (
 		customDigest1 = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 		customDigest2 = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 	)
 
+	t.Setenv(CustomSchedulerDigestsEnvVar, "")
+
 	type testCase struct {
-		name             string
-		customDigests    string
-		validationEnv    string
-		setValidationEnv bool
-		expected         ImageValidation
+		name          string
+		customDigests string
+		validationEnv string
+		expected      ImageValidation
 	}
 
 	testCases := []testCase{
@@ -147,10 +151,17 @@ func TestGetImageValidationWithCustomDigests(t *testing.T) {
 			},
 		},
 		{
-			name:             "validation disabled ignores custom digests",
-			customDigests:    customDigest1,
-			setValidationEnv: true,
-			validationEnv:    "false",
+			name:          "ignores trailing malformed and empty entries without changing preference",
+			customDigests: customDigest1 + ", " + customDigest2 + ", sha256:short, , ",
+			expected: ImageValidation{
+				Enabled: true,
+				Digests: embeddedDigestsWith(customDigest1, customDigest2),
+			},
+		},
+		{
+			name:          "validation disabled has no preference without a related image",
+			customDigests: customDigest1,
+			validationEnv: "false",
 			expected: ImageValidation{
 				Enabled: false,
 				Digests: sets.New[string](),
@@ -160,13 +171,17 @@ func TestGetImageValidationWithCustomDigests(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.setValidationEnv {
-				t.Setenv(SchedulerImageValidationEnvVar, tc.validationEnv)
-			}
+			t.Setenv(SchedulerImageValidationEnvVar, tc.validationEnv)
 			t.Setenv(CustomSchedulerDigestsEnvVar, tc.customDigests)
 
-			got := GetImageValidationData()
+			got, err := GetImageValidationData()
+			if err != nil {
+				t.Fatalf("Internal error: %v", err)
+			}
 
+			if got.Preferred != tc.expected.Preferred {
+				t.Errorf("Preferred: got=%q want=%q", got.Preferred, tc.expected.Preferred)
+			}
 			if got.Enabled != tc.expected.Enabled {
 				t.Errorf("Enabled: got=%v want=%v", got.Enabled, tc.expected.Enabled)
 			}

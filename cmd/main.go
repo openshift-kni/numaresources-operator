@@ -457,7 +457,11 @@ func main() {
 		}
 		klog.InfoS("manifests loaded", "component", "Scheduler")
 
-		iv := schedulerapi.GetImageValidationData()
+		iv, err := schedulerapi.GetImageValidationData()
+		if err != nil {
+			klog.ErrorS(err, "unable to load the Image Validation data")
+			exitWithCancel(cancel, 1)
+		}
 		if !iv.Enabled {
 			klog.InfoS("scheduler image validation is disabled. To enable it unset the environment variable", "controller", "NUMAResourcesScheduler", "envvar", schedulerapi.SchedulerImageValidationEnvVar)
 		}

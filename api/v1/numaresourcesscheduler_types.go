@@ -141,6 +141,10 @@ type NUMAResourcesSchedulerStatus struct {
 	// Deployment of the secondary scheduler, namespaced name
 	//+operator-sdk:csv:customresourcedefinitions:type=status,displayName="Scheduler deployment"
 	Deployment NamespacedName `json:"deployment,omitempty"`
+	// Preferred scheduler image, used when the spec scheduler image is empty.
+	// +optional
+	//+operator-sdk:csv:customresourcedefinitions:type=status,displayName="Scheduler image"
+	PreferredSchedulerImage string `json:"preferredSchedulerImage,omitempty"`
 	// Scheduler name to be used in pod templates
 	//+operator-sdk:csv:customresourcedefinitions:type=status,displayName="Scheduler name"
 	SchedulerName string `json:"schedulerName,omitempty"`

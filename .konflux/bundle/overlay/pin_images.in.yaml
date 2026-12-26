@@ -2,4 +2,6 @@
 - key: manager
   source: quay.io/openshift-kni/numaresources-operator:5.1.999-snapshot
   target: quay.io/redhat-user-workloads/telco-5g-tenant/numaresources-operator-5-1@sha256:1721661cfa90e49025ea4681dd5fe0eb5f3e93c80153cd46cdd6d9a9740184b0
-
+- key: noderesourcetopology-scheduler
+  source: registry.redhat.io/openshift5/noderesourcetopology-scheduler-rhel9@sha256:0d21afc49ffac001b40135e6217e1284769fa6c054f7776a6503cf65ceaf73dd
+  target: registry.redhat.io/openshift5/noderesourcetopology-scheduler-rhel9@sha256:0d21afc49ffac001b40135e6217e1284769fa6c054f7776a6503cf65ceaf73dd
