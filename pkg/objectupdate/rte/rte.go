@@ -19,6 +19,7 @@ package rte
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -55,23 +56,16 @@ func DaemonSetUserImageSettings(ds *appsv1.DaemonSet, userImageSpec, builtinImag
 
 	currentImageSpec := cnt.Image
 	if userImageSpec != "" {
-		// we don't really know what's out there, so we minimize the changes.
 		cnt.Image = userImageSpec
 		klog.V(2).InfoS("Exporter image", "reason", "user-provided", "pullSpec", userImageSpec, "previousSpec", currentImageSpec)
-		return nil
-	}
+	} else {
+		if builtinImageSpec == "" {
+			return fmt.Errorf("missing built-in image spec, no user image provided")
+		}
 
-	if builtinImageSpec == "" {
-		return fmt.Errorf("missing built-in image spec, no user image provided")
-	}
-
-	cnt.Image = builtinImageSpec
-	cnt.ImagePullPolicy = builtinPullPolicy
-	klog.V(2).InfoS("Exporter image", "reason", "builtin", "pullSpec", builtinImageSpec, "pullPolicy", builtinPullPolicy, "previousSpec", currentImageSpec)
-	// if we run with operator-as-operand, we know we NEED this.
-	err := DaemonSetRunAsIDs(ds)
-	if err != nil {
-		return fmt.Errorf("error while changing container priviledges %w", err)
+		cnt.Image = builtinImageSpec
+		cnt.ImagePullPolicy = builtinPullPolicy
+		klog.V(2).InfoS("Exporter image", "reason", "builtin", "pullSpec", builtinImageSpec, "pullPolicy", builtinPullPolicy, "previousSpec", currentImageSpec)
 	}
 
 	return nil
@@ -120,13 +114,10 @@ func DaemonSetAffinitySettings(ds *appsv1.DaemonSet, labels map[string]string) e
 	return nil
 }
 
-// UpdateDaemonSetRunAsIDs bump the ds container privileges to 0/0.
-// We need this in the operator-as-operand flow because the operator image itself
-// is built to run with non-root user/group, and we should keep it like this.
-// OTOH, the rte image needs to have access to the files using *both* DAC and MAC;
-// the SCC/SELinux context take cares of the MAC (when needed, e.g. on OCP), while
-// we take care of DAC here.
-func DaemonSetRunAsIDs(ds *appsv1.DaemonSet) error {
+// DaemonSetSecurityContext keeps UID/GID 0 for access to the root-owned
+// podresources socket, while dropping capabilities and preventing privilege
+// escalation for every exporter image. SCC/SELinux settings handle MAC separately.
+func DaemonSetSecurityContext(ds *appsv1.DaemonSet) error {
 	cnt := k8swgobjupdate.FindContainerByName(ds.Spec.Template.Spec.Containers, MainContainerName)
 	if cnt == nil {
 		return fmt.Errorf("cannot find container data for %q", MainContainerName)
@@ -135,9 +126,32 @@ func DaemonSetRunAsIDs(ds *appsv1.DaemonSet) error {
 		cnt.SecurityContext = &corev1.SecurityContext{}
 	}
 	var rootID int64 = 0
+	var disabled bool
 	cnt.SecurityContext.RunAsUser = &rootID
 	cnt.SecurityContext.RunAsGroup = &rootID
-	klog.InfoS("RTE container elevated privileges", "container", cnt.Name, "user", rootID, "group", rootID)
+	cnt.SecurityContext.Privileged = &disabled
+	cnt.SecurityContext.AllowPrivilegeEscalation = &disabled
+	cnt.SecurityContext.Capabilities = &corev1.Capabilities{
+		Drop: []corev1.Capability{"ALL"},
+	}
+	klog.InfoS("RTE container security context", "container", cnt.Name, "user", rootID, "group", rootID, "privileged", disabled, "allowPrivilegeEscalation", disabled, "dropCapabilities", cnt.SecurityContext.Capabilities.Drop)
+	return nil
+}
+
+func DaemonSetVolumeMountsAccess(ds *appsv1.DaemonSet) error {
+	cnt := k8swgobjupdate.FindContainerByName(ds.Spec.Template.Spec.Containers, MainContainerName)
+	if cnt == nil {
+		return fmt.Errorf("cannot find container data for %q", MainContainerName)
+	}
+	volNames := []string{"host-sys", "host-podresources"}
+	for idx := range cnt.VolumeMounts {
+		vol := &cnt.VolumeMounts[idx]
+		if !slices.Contains(volNames, vol.Name) {
+			continue
+		}
+		vol.ReadOnly = true
+		klog.V(4).InfoS("RTE volume mount", "name", vol.Name, "readOnly", vol.ReadOnly)
+	}
 	return nil
 }
 

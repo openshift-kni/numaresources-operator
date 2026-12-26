@@ -464,7 +464,14 @@ func renderRTEManifests(rteManifests rtemanifests.Manifests, namespace string, i
 	if err != nil {
 		return mf, err
 	}
-
+	err = rteupdate.DaemonSetSecurityContext(mf.DaemonSet)
+	if err != nil {
+		return mf, err
+	}
+	err = rteupdate.DaemonSetVolumeMountsAccess(mf.DaemonSet)
+	if err != nil {
+		return mf, err
+	}
 	err = rteupdate.DaemonSetPauseContainerSettings(mf.DaemonSet)
 	if err != nil {
 		return mf, err
