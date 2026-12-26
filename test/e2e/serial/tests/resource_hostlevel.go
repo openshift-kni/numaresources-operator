@@ -23,11 +23,15 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/klog/v2"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	nrtv1alpha2 "github.com/k8stopologyawareschedwg/noderesourcetopology-api/pkg/apis/topology/v1alpha2"
+	nrtv1alpha2attr "github.com/k8stopologyawareschedwg/noderesourcetopology-api/pkg/apis/topology/v1alpha2/helper/attribute"
+	"github.com/k8stopologyawareschedwg/podfingerprint"
 
+	"github.com/openshift-kni/numaresources-operator/internal/devices"
 	intnrt "github.com/openshift-kni/numaresources-operator/internal/noderesourcetopology"
 	intreslist "github.com/openshift-kni/numaresources-operator/internal/resourcelist"
 	"github.com/openshift-kni/numaresources-operator/internal/wait"
@@ -448,6 +452,93 @@ var _ = Describe("[serial][hostlevel] numaresources host-level resources", Seria
 				corev1.PodQOSBestEffort,
 			),
 		)
+	})
+
+	// OCPBUGS-90597: host-level extended resources held by fillers must not break
+	// Guaranteed TAS scheduling when RTE fingerprints pods with exclusive resources.
+	Context("[pfp][hostleveldev] with host-level extended resources not listed in NRT", Label("feature:hostleveldev"), func() {
+		It("should schedule a Guaranteed TAS pod when host-level extended resources are held", Label(label.Tier1), func(ctx context.Context) {
+			resNameStr := e2efixture.GetDeviceTypeHostLevelName()
+			if resNameStr == "" {
+				e2efixture.Skipf(fxt, "missing required host-level device name (set %s)", devices.DevTypeHostLevelEnvVar)
+			}
+			resName := corev1.ResourceName(resNameStr)
+
+			e2efixture.By("selecting a worker node")
+			nodeNames := e2enrt.AccumulateNames(nrtList.Items)
+			targetNodeName, ok := e2efixture.PopNodeName(nodeNames)
+			Expect(ok).To(BeTrue(), "cannot select a worker node")
+
+			e2efixture.By("checking host-level resource %q is allocatable on node %q", resName, targetNodeName)
+			var node corev1.Node
+			Expect(fxt.Client.Get(ctx, client.ObjectKey{Name: targetNodeName}, &node)).ToNot(HaveOccurred(), "cannot get node %q", targetNodeName)
+			qty, found := node.Status.Allocatable[resName]
+			Expect(found).To(BeTrue(), "host-level resource %q missing from allocatable on node %q", resName, targetNodeName)
+			Expect(qty.IsZero()).To(BeFalse(), "host-level resource %q has zero quantity on node %q", resName, targetNodeName)
+
+			nrtInfo, err := e2enrt.FindFromList(nrtList.Items, targetNodeName)
+			Expect(err).ToNot(HaveOccurred(), "NRT not found for node %q", targetNodeName)
+			for _, zone := range nrtInfo.Zones {
+				_, listedInNRT := e2enrt.FindResourceAvailableByName(zone.Resources, string(resName))
+				Expect(listedInNRT).To(BeFalse(), "host-level resource %q unexpectedly listed in NRT zone %q for node %q", resName, zone.Name, targetNodeName)
+			}
+
+			e2efixture.By("checking node %q has PFP method %q in NRT attributes", targetNodeName, podfingerprint.MethodWithExclusiveResources)
+			pfpMethod, ok := nrtv1alpha2attr.Get(nrtInfo.Attributes, podfingerprint.AttributeMethod)
+			Expect(ok).To(BeTrue(), "node %q NRT missing attribute %q", targetNodeName, podfingerprint.AttributeMethod)
+			Expect(pfpMethod.Value).To(Equal(podfingerprint.MethodWithExclusiveResources))
+
+			e2efixture.By("creating a non-guaranteed filler pod holding the host-level resource on node %q", targetNodeName)
+			fillerRes := corev1.ResourceList{
+				resName: resource.MustParse("1"),
+			}
+			filler := objects.NewTestPodPause(fxt.Namespace.Name, "filler-hostlevel")
+			filler.Spec.Containers[0].Resources.Limits = fillerRes
+			_, err = pinPodToNode(filler, targetNodeName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(fxt.Client.Create(ctx, filler)).To(Succeed())
+
+			filler, err = wait.With(fxt.Client).Timeout(2*time.Minute).ForPodPhase(ctx, filler.Namespace, filler.Name, corev1.PodRunning)
+			if err != nil {
+				_ = objects.LogEventsForPod(fxt.K8sClient, filler.Namespace, filler.Name)
+			}
+			Expect(err).ToNot(HaveOccurred(), "filler pod %s/%s did not reach Running", filler.Namespace, filler.Name)
+			Expect(filler.Spec.NodeName).To(Equal(targetNodeName), "filler must run on the selected host-level candidate")
+
+			e2efixture.By("waiting for NRT data to settle after filler")
+			e2efixture.MustSettleNRT(fxt)
+
+			e2efixture.By("scheduling a Guaranteed TAS pod on node %q that does not request the host-level resource", targetNodeName)
+			schedulerName := serialconfig.Config.SchedulerName
+			Expect(schedulerName).ToNot(BeEmpty())
+			guRes := corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("2"),
+				corev1.ResourceMemory: resource.MustParse("256Mi"),
+			}
+			testPod := objects.NewTestPodPause(fxt.Namespace.Name, "gu-tas-hostlevel")
+			testPod.Spec.SchedulerName = schedulerName
+			testPod.Spec.Containers[0].Resources.Limits = guRes
+			_, err = pinPodToNode(testPod, targetNodeName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(fxt.Client.Create(ctx, testPod)).To(Succeed())
+
+			podRunningTimeout := 5 * time.Minute
+			updatedPod, err := wait.With(fxt.Client).Timeout(podRunningTimeout).ForPodPhase(ctx, testPod.Namespace, testPod.Name, corev1.PodRunning)
+			if err != nil {
+				_ = objects.LogEventsForPod(fxt.K8sClient, testPod.Namespace, testPod.Name)
+				if updatedPod != nil {
+					for _, cond := range updatedPod.Status.Conditions {
+						klog.InfoS("TAS pod condition", "namespace", updatedPod.Namespace, "name", updatedPod.Name, "type", cond.Type, "status", cond.Status, "reason", cond.Reason, "message", cond.Message)
+					}
+				}
+			}
+			Expect(err).ToNot(HaveOccurred(), "pod %s/%s did not reach Running within %v", testPod.Namespace, testPod.Name, podRunningTimeout)
+
+			schedOK, err := nrosched.CheckPODWasScheduledWith(ctx, fxt.K8sClient, updatedPod.Namespace, updatedPod.Name, schedulerName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(schedOK).To(BeTrue(), "pod %s/%s not scheduled with expected scheduler %s", updatedPod.Namespace, updatedPod.Name, schedulerName)
+			Expect(updatedPod.Spec.NodeName).To(Equal(targetNodeName), "TAS pod must run on the same node holding the host-level resource")
+		})
 	})
 
 })

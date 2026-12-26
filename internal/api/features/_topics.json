@@ -3,6 +3,7 @@
     "config",
     "nonreg",
     "hostlevel",
+    "hostleveldev",
     "resacct",
     "cache",
     "stall",
