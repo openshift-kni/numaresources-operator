@@ -393,6 +393,7 @@ rules:
 - apiGroups:
   - networking.k8s.io
   resourceNames:
+  - ingress-to-rte-metrics
   - rte-default-deny-all
   - rte-egress-to-api-server
   resources:
