@@ -223,3 +223,18 @@ func TestParseCustomSchedulerDigests(t *testing.T) {
 		})
 	}
 }
+
+func TestEmbeddedEUSUpgradeDigest(t *testing.T) {
+	var embedded Digests
+	if err := json.Unmarshal([]byte(digestsData), &embedded); err != nil {
+		t.Fatalf("decode embedded scheduler digests: %v", err)
+	}
+	if !IsValidDigest(embedded.EUSChannelLast) {
+		t.Fatalf("expected a published 4.18 EUS digest, got %q", embedded.EUSChannelLast)
+	}
+	t.Setenv(CustomSchedulerDigestsEnvVar, "")
+	t.Setenv(SchedulerImageValidationEnvVar, "true")
+	if !GetImageValidationData().Digests.Has(embedded.EUSChannelLast) {
+		t.Errorf("4.18 EUS scheduler digest %q is missing from the default trusted set", embedded.EUSChannelLast)
+	}
+}
