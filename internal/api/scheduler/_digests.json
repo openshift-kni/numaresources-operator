@@ -6,5 +6,6 @@
         "sha256:b51adf4ddc863125f052bf06e7e296636c10a826d65b6cceb558e591b7fe18bb",
         "sha256:f21d59bc35f91cb3ee36473d5fd3fc6001fce28cdf789ae36d4b4ff4dffe7a4d"
     ],
-    "prev_channel_last": "sha256:163ee7de1ee7233df2f0ff50367a47f325466a3ff69c82ae2f1b6f179db66ac4"
+    "prev_channel_last": "sha256:163ee7de1ee7233df2f0ff50367a47f325466a3ff69c82ae2f1b6f179db66ac4",
+    "eus_channel_last": "sha256:d363819bf7b2ed525d719f5b8384e67da414d04189378fbc3b958cc59122f54d"
 }
