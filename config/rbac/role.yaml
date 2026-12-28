@@ -24,6 +24,7 @@ rules:
   verbs:
   - get
   - list
+  - watch
 - apiGroups:
   - ""
   resources:
@@ -168,8 +169,11 @@ rules:
   - nodetopology.openshift.io
   resources:
   - numaresourcesoperators
+  - numaresourcesschedulers
   verbs:
-  - '*'
+  - get
+  - list
+  - watch
 - apiGroups:
   - nodetopology.openshift.io
   resources:
@@ -375,35 +379,6 @@ rules:
   - secondary-scheduler
   resources:
   - deployments
-  verbs:
-  - get
-  - update
-- apiGroups:
-  - networking.k8s.io
-  resources:
-  - networkpolicies
-  verbs:
-  - create
-  - list
-  - watch
-- apiGroups:
-  - networking.k8s.io
-  resourceNames:
-  - ingress-to-rte-metrics
-  - rte-default-deny-all
-  - rte-egress-to-api-server
-  resources:
-  - networkpolicies
-  verbs:
-  - get
-  - update
-- apiGroups:
-  - networking.k8s.io
-  resourceNames:
-  - scheduler-default-deny-all
-  - scheduler-egress-to-api-server
-  resources:
-  - networkpolicies
   verbs:
   - get
   - update
