@@ -1,3 +1,3 @@
 ---
 # When we are ready to ship the first Konflux release, replace this with the nudge to the quay build
-quay: quay.io/redhat-user-workloads/telco-5g-tenant/numaresources-operator-bundle-4-21@sha256:46c86667b8d6a545e63d8e00d6256dee5af23698dd1e69cf2e21823ddcf5369c
+quay: quay.io/redhat-user-workloads/telco-5g-tenant/numaresources-operator-bundle-4-21@sha256:6dda8adaf64c83a11e2a9c12ba7cb8f01dd56148a64700ec6b10069fea6ba431
