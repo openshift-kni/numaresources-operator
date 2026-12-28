@@ -35,8 +35,8 @@ import (
 
 	machineconfigv1 "github.com/openshift/api/machineconfiguration/v1"
 	securityv1 "github.com/openshift/api/security/v1"
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -46,6 +46,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
@@ -65,6 +66,7 @@ import (
 	"github.com/openshift-kni/numaresources-operator/pkg/images"
 	rtemetricsmanifests "github.com/openshift-kni/numaresources-operator/pkg/metrics/manifests/monitor"
 	schedmanifests "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesscheduler/manifests/sched"
+	schedstate "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesscheduler/objectstate/sched"
 	rtestate "github.com/openshift-kni/numaresources-operator/pkg/objectstate/rte"
 	rteupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate/rte"
 	schedupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate/sched"
@@ -237,6 +239,7 @@ func main() {
 	if !ok {
 		namespace = defaultNamespace
 	}
+	klog.InfoS("namespace detected", "namespace", namespace)
 
 	rteManifests, err := rtemanifests.GetManifests(clusterPlatform, clusterPlatformVersion, namespace, false, true)
 	if err != nil {
@@ -262,13 +265,27 @@ func main() {
 
 	klog.InfoS("metrics server", "enabled", params.enableMetrics, "addr", params.metricsAddr)
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Cache: cache.Options{
-			DefaultNamespaces: map[string]cache.Config{
-				namespace:            {},
-				metav1.NamespaceNone: {},
-			},
+	cacheOpts := cache.Options{
+		DefaultNamespaces: map[string]cache.Config{
+			namespace: {},
 		},
+	}
+	// On HyperShift, kubelet configs are mirrored as ConfigMaps in openshift-config-managed.
+	// Scope that namespace to ConfigMap watches only: adding it to DefaultNamespaces would
+	// make the manager cache every watched type there and fail cache sync on missing RBAC.
+	if clusterPlatform == platform.HyperShift {
+		cacheOpts.ByObject = map[client.Object]cache.ByObject{
+			&corev1.ConfigMap{}: {
+				Namespaces: map[string]cache.Config{
+					namespace: {},
+					controller.HyperShiftKubeletConfigConfigMapNamespace: {},
+				},
+			},
+		}
+	}
+
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		Cache:  cacheOpts,
 		Scheme: scheme,
 		Metrics: metricsserver.Options{
 			BindAddress:   params.metricsAddr,
@@ -300,7 +317,6 @@ func main() {
 	if err = (&controller.NUMAResourcesOperatorReconciler{
 		Client:       mgr.GetClient(),
 		Scheme:       mgr.GetScheme(),
-		Recorder:     mgr.GetEventRecorderFor("numaresources-controller"),
 		APIManifests: apiManifests,
 		RTEManifests: rtestate.Manifests{
 			Core:    rteManifestsRendered,
@@ -319,11 +335,23 @@ func main() {
 	if err = (&controller.KubeletConfigReconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
-		Recorder:  mgr.GetEventRecorderFor("kubeletconfig-controller"),
 		Namespace: namespace,
 		Platform:  clusterPlatform,
 	}).SetupWithManager(mgr); err != nil {
 		klog.ErrorS(err, "unable to create controller", "controller", "KubeletConfig")
+		os.Exit(1)
+	}
+
+	// intentionally done unconditionally to catch the unlikely case someone managed
+	// to disable the scheduler pre-upgrade (very hard task anyway, but still) to
+	// ensure no dangerous leftovers
+	if err = mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		if err := schedstate.Cleanup(ctx, mgr.GetClient()); err != nil {
+			klog.ErrorS(err, "best-effort scheduler cleanup failed")
+		}
+		return nil
+	})); err != nil {
+		klog.ErrorS(err, "unable to add scheduler cleanup runnable")
 		os.Exit(1)
 	}
 
