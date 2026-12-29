@@ -304,9 +304,13 @@ func waitForDeploymentRollout(ctx context.Context, cli client.Client, dp *appsv1
 			}
 		}
 
-		err := wait.With(cli).Interval(30*time.Second).Timeout(5*time.Minute).ForPodsAllDeleted(ctx, podlist.ToPods(initialPods))
-		if err != nil {
-			return fmt.Errorf("failed to delete initial pods: err=%v", err)
+		deleteCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		waiter := wait.With(cli).Interval(30 * time.Second).Timeout(5 * time.Minute)
+		for _, pod := range initialPods {
+			if err := waiter.ForPodDeleted(deleteCtx, pod.Namespace, pod.Name); err != nil {
+				return fmt.Errorf("wait for initial pod %s/%s deletion: %w", pod.Namespace, pod.Name, err)
+			}
 		}
 	}
 
