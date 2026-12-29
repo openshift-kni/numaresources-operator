@@ -224,17 +224,17 @@ func TestParseCustomSchedulerDigests(t *testing.T) {
 	}
 }
 
-func TestEmbeddedEUSUpgradeDigest(t *testing.T) {
+func TestEmbeddedPreviousChannelUpgradeDigest(t *testing.T) {
 	var embedded Digests
 	if err := json.Unmarshal([]byte(digestsData), &embedded); err != nil {
 		t.Fatalf("decode embedded scheduler digests: %v", err)
 	}
-	if !IsValidDigest(embedded.EUSChannelLast) {
-		t.Fatalf("expected a published 4.18 EUS digest, got %q", embedded.EUSChannelLast)
+	if !IsValidDigest(embedded.PreviousChannelLast) {
+		t.Fatalf("expected a published 4.18 digest, got %q", embedded.PreviousChannelLast)
 	}
 	t.Setenv(CustomSchedulerDigestsEnvVar, "")
 	t.Setenv(SchedulerImageValidationEnvVar, "true")
-	if !GetImageValidationData().Digests.Has(embedded.EUSChannelLast) {
-		t.Errorf("4.18 EUS scheduler digest %q is missing from the default trusted set", embedded.EUSChannelLast)
+	if !GetImageValidationData().Digests.Has(embedded.PreviousChannelLast) {
+		t.Errorf("4.18 scheduler digest %q is missing from the default trusted set", embedded.PreviousChannelLast)
 	}
 }
