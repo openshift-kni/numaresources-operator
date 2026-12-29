@@ -47,6 +47,7 @@ import (
 
 	nropv1 "github.com/openshift-kni/numaresources-operator/api/v1"
 	"github.com/openshift-kni/numaresources-operator/internal/api/annotations"
+	schedulerapi "github.com/openshift-kni/numaresources-operator/internal/api/scheduler"
 	"github.com/openshift-kni/numaresources-operator/internal/platforminfo"
 	"github.com/openshift-kni/numaresources-operator/internal/relatedobjects"
 	"github.com/openshift-kni/numaresources-operator/pkg/apply"
@@ -58,6 +59,7 @@ import (
 	"github.com/openshift-kni/numaresources-operator/pkg/objectnames"
 	schedupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate/sched"
 	"github.com/openshift-kni/numaresources-operator/pkg/status"
+	"github.com/openshift-kni/numaresources-operator/pkg/validation"
 )
 
 const (
@@ -72,6 +74,7 @@ type NUMAResourcesSchedulerReconciler struct {
 	SchedulerManifests schedmanifests.Manifests
 	Namespace          string
 	PlatformInfo       platforminfo.PlatformInfo
+	ImageValidation    schedulerapi.ImageValidation
 }
 
 // Namespace Scoped
@@ -133,6 +136,14 @@ func (r *NUMAResourcesSchedulerReconciler) Reconcile(ctx context.Context, req ct
 	if annotations.IsPauseReconciliationEnabled(instance.Annotations) {
 		klog.InfoS("Pause reconciliation enabled", "object", req.NamespacedName)
 		return ctrl.Result{}, nil
+	}
+
+	if r.ImageValidation.Enabled {
+		if err := validation.SchedulerImage(instance.Spec.SchedulerImage, r.ImageValidation.Digests); err != nil {
+			return ctrl.Result{}, r.updateStatus(ctx, initialStatus, instance, status.ConditionDegraded, status.ReasonInvalidSchedulerImage, err.Error())
+		}
+	} else {
+		klog.V(4).InfoS("Skipping scheduler image validation. To enable it unset the environment variable", "object", req.NamespacedName, "envvar", schedulerapi.SchedulerImageValidationEnvVar)
 	}
 
 	result, condition, err := r.reconcileResource(ctx, instance)
