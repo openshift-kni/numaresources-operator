@@ -93,13 +93,13 @@ var _ = ginkgo.BeforeSuite(func() {
 		// for e2e verification we disable the image validation because handling pulling images in the CI from the
 		// production registry is troublesome, and so is handling changing the digests on each branch. Testing e2e
 		// for the image validation will be handled in a separate test.
-		By("identify the source of operator installation and disable scheduler image validation")
+		ginkgo.By("identify the source of operator installation and disable scheduler image validation")
 		var err error
 		restoreFunc, err := e2eenvvar.SetOperatorEnvVar(ctx, e2eclient.Client, intsched.SchedulerImageValidationEnvVar, "false")
-		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func(cleanupCtx context.Context) {
-			By("restoring scheduler image validation settings")
-			Expect(restoreFunc(cleanupCtx)).To(Succeed())
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		ginkgo.DeferCleanup(func(cleanupCtx context.Context) {
+			ginkgo.By("restoring scheduler image validation settings")
+			gomega.Expect(restoreFunc(cleanupCtx)).To(gomega.Succeed())
 		})
 	}
 
