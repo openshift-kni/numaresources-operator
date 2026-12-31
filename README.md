@@ -22,7 +22,7 @@ For further details, please refer to the [operator-sdk documentation](https://sd
 
 The controller validates the scheduler image set in `numaresourcesscheduler.spec.imageSpec` against an embedded set of valid images by their digests. This set is fetched from the production registry. To pass the image validation, the following must be true:
 1. The image is pinned by SHA digest.
-2. The digest belongs to an image that's available in the production registry `registry.redhat.io` and is a 4.19 scheduler image or the latest 4.18 scheduler image for upgrades.
+2. The digest belongs to an image that's available in the production registry `registry.redhat.io` and is a 4.18 scheduler image, the latest 4.17 scheduler image, or the latest 4.16 EUS scheduler image for upgrades.
 
 If a privileged user wants to extend the allow list to include other digests, that is possible by providing a comma-separated list of SHA digests as an environment variable `SCHEDULER_IMAGE_DIGESTS` under `subscription.spec.config.env`.
 A privileged user can completely disable the image validation by setting `SCHEDULER_IMAGE_VALIDATION` to `false` under `subscription.spec.config.env`, any other value is ignored and keeps the validation `ON`.
