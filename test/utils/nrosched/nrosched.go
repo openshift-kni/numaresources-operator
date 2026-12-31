@@ -19,6 +19,7 @@ package nrosched
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -182,6 +183,13 @@ func CheckNROSchedulerAvailable(cli client.Client, NUMAResourcesSchedObjName str
 func GetNROSchedulerName(cli client.Client, NUMAResourcesSchedObjName string) string {
 	nroSchedObj := CheckNROSchedulerAvailable(cli, NUMAResourcesSchedObjName)
 	return nroSchedObj.Status.SchedulerName
+}
+
+func IsSchedulerImageValidationEnabled() bool {
+	if v, ok := os.LookupEnv("E2E_VALIDATE_SCHEDULER_IMAGE"); ok && v == "true" {
+		return true
+	}
+	return false
 }
 
 func eventToString(ev corev1.Event) string {

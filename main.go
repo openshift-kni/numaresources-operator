@@ -33,8 +33,8 @@ import (
 
 	securityv1 "github.com/openshift/api/security/v1"
 	machineconfigv1 "github.com/openshift/machine-config-operator/pkg/apis/machineconfiguration.openshift.io/v1"
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
@@ -57,6 +58,7 @@ import (
 	nropv1alpha1 "github.com/openshift-kni/numaresources-operator/api/numaresourcesoperator/v1alpha1"
 	"github.com/openshift-kni/numaresources-operator/controllers"
 	"github.com/openshift-kni/numaresources-operator/internal/api/features"
+	schedulerapi "github.com/openshift-kni/numaresources-operator/internal/api/scheduler"
 	intkloglevel "github.com/openshift-kni/numaresources-operator/internal/kloglevel"
 	"github.com/openshift-kni/numaresources-operator/internal/platforminfo"
 	"github.com/openshift-kni/numaresources-operator/pkg/hash"
@@ -64,6 +66,7 @@ import (
 	rtemetricsmanifests "github.com/openshift-kni/numaresources-operator/pkg/metrics/manifests/monitor"
 	"github.com/openshift-kni/numaresources-operator/pkg/numaresourcesscheduler/controlplane"
 	schedmanifests "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesscheduler/manifests/sched"
+	schedstate "github.com/openshift-kni/numaresources-operator/pkg/numaresourcesscheduler/objectstate/sched"
 	rtestate "github.com/openshift-kni/numaresources-operator/pkg/objectstate/rte"
 	rteupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate/rte"
 	schedupdate "github.com/openshift-kni/numaresources-operator/pkg/objectupdate/sched"
@@ -223,6 +226,7 @@ func main() {
 	if !ok {
 		namespace = defaultNamespace
 	}
+	klog.InfoS("namespace detected", "namespace", namespace)
 
 	rteManifests, err := rtemanifests.GetManifests(clusterPlatform, clusterPlatformVersion, namespace, false, true)
 	if err != nil {
@@ -248,13 +252,27 @@ func main() {
 
 	klog.InfoS("metrics server", "enabled", params.enableMetrics, "addr", params.metricsAddr)
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Cache: cache.Options{
-			DefaultNamespaces: map[string]cache.Config{
-				namespace:            {},
-				metav1.NamespaceNone: {},
-			},
+	cacheOpts := cache.Options{
+		DefaultNamespaces: map[string]cache.Config{
+			namespace: {},
 		},
+	}
+	// On HyperShift, kubelet configs are mirrored as ConfigMaps in openshift-config-managed.
+	// Scope that namespace to ConfigMap watches only: adding it to DefaultNamespaces would
+	// make the manager cache every watched type there and fail cache sync on missing RBAC.
+	if clusterPlatform == platform.HyperShift {
+		cacheOpts.ByObject = map[client.Object]cache.ByObject{
+			&corev1.ConfigMap{}: {
+				Namespaces: map[string]cache.Config{
+					namespace: {},
+					controllers.HyperShiftKubeletConfigConfigMapNamespace: {},
+				},
+			},
+		}
+	}
+
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		Cache:  cacheOpts,
 		Scheme: scheme,
 		Metrics: metricsserver.Options{
 			BindAddress:   params.metricsAddr,
@@ -286,17 +304,17 @@ func main() {
 	if err = (&controllers.NUMAResourcesOperatorReconciler{
 		Client:       mgr.GetClient(),
 		Scheme:       mgr.GetScheme(),
-		Recorder:     mgr.GetEventRecorderFor("numaresources-controller"),
 		APIManifests: apiManifests,
 		RTEManifests: rtestate.Manifests{
 			Core:    rteManifestsRendered,
 			Metrics: rteMetricsManifests,
 		},
-		Platform:        clusterPlatform,
-		Images:          imgs,
-		ImagePullPolicy: pullPolicy,
-		Namespace:       namespace,
-		ForwardMCPConds: params.enableMCPCondsForward,
+		Platform:            clusterPlatform,
+		Images:              imgs,
+		ImagePullPolicy:     pullPolicy,
+		Namespace:           namespace,
+		ForwardMCPConds:     params.enableMCPCondsForward,
+		OverridableRTEImage: controllers.IsRTEImageOverridable(),
 	}).SetupWithManager(mgr); err != nil {
 		klog.ErrorS(err, "unable to create controller", "controller", "NUMAResourcesOperator")
 		os.Exit(1)
@@ -304,11 +322,23 @@ func main() {
 	if err = (&controllers.KubeletConfigReconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
-		Recorder:  mgr.GetEventRecorderFor("kubeletconfig-controller"),
 		Namespace: namespace,
 		Platform:  clusterPlatform,
 	}).SetupWithManager(mgr); err != nil {
 		klog.ErrorS(err, "unable to create controller", "controller", "KubeletConfig")
+		os.Exit(1)
+	}
+
+	// intentionally done unconditionally to catch the unlikely case someone managed
+	// to disable the scheduler pre-upgrade (very hard task anyway, but still) to
+	// ensure no dangerous leftovers
+	if err = mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		if err := schedstate.Cleanup(ctx, mgr.GetClient()); err != nil {
+			klog.ErrorS(err, "best-effort scheduler cleanup failed")
+		}
+		return nil
+	})); err != nil {
+		klog.ErrorS(err, "unable to add scheduler cleanup runnable")
 		os.Exit(1)
 	}
 
@@ -325,6 +355,11 @@ func main() {
 		}
 		klog.InfoS("manifests loaded", "component", "Scheduler")
 
+		iv := schedulerapi.GetImageValidationData()
+		if !iv.Enabled {
+			klog.InfoS("scheduler image validation is disabled. To enable it unset the environment variable", "controller", "NUMAResourcesScheduler", "envvar", schedulerapi.SchedulerImageValidationEnvVar)
+		}
+
 		if err = (&controllers.NUMAResourcesSchedulerReconciler{
 			Client:             mgr.GetClient(),
 			Scheme:             mgr.GetScheme(),
@@ -332,6 +367,7 @@ func main() {
 			Namespace:          namespace,
 			AutodetectReplicas: info.NodeCount,
 			PlatformInfo:       platforminfo.New(clusterPlatform, clusterPlatformVersion),
+			ImageValidation:    iv,
 		}).SetupWithManager(mgr); err != nil {
 			klog.ErrorS(err, "unable to create controller", "controller", "NUMAResourcesScheduler")
 			os.Exit(1)
@@ -455,7 +491,14 @@ func renderRTEManifests(rteManifests rtemanifests.Manifests, namespace string, i
 	if err != nil {
 		return mf, err
 	}
-
+	err = rteupdate.DaemonSetSecurityContext(mf.DaemonSet)
+	if err != nil {
+		return mf, err
+	}
+	err = rteupdate.DaemonSetVolumeMountsAccess(mf.DaemonSet)
+	if err != nil {
+		return mf, err
+	}
 	err = rteupdate.DaemonSetPauseContainerSettings(mf.DaemonSet)
 	if err != nil {
 		return mf, err

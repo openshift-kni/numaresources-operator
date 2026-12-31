@@ -35,7 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -83,8 +83,6 @@ func NewFakeNUMAResourcesOperatorReconciler(plat platform.Platform, platVersion 
 	if err != nil {
 		return nil, err
 	}
-	recorder := record.NewFakeRecorder(bufferSize)
-
 	return &NUMAResourcesOperatorReconciler{
 		Client:       fakeClient,
 		Scheme:       scheme.Scheme,
@@ -98,7 +96,6 @@ func NewFakeNUMAResourcesOperatorReconciler(plat platform.Platform, platVersion 
 		Images: images.Data{
 			Builtin: testImageSpec,
 		},
-		Recorder: recorder,
 	}, nil
 }
 
@@ -183,6 +180,57 @@ var _ = Describe("Test NUMAResourcesOperator Reconcile", func() {
 				degradedCondition := getConditionByType(nro.Status.Conditions, status.ConditionDegraded)
 				Expect(degradedCondition.Status).To(Equal(metav1.ConditionTrue))
 				Expect(degradedCondition.Reason).To(Equal(validation.NodeGroupsError))
+			})
+		})
+
+		Context("with custom ExporterImage set", func() {
+			It("should reject and set the CR condition to degraded when image restriction is enabled", func(ctx context.Context) {
+				pn := "test"
+				ng := nropv1.NodeGroup{
+					PoolName: &pn,
+				}
+				nro := testobjs.NewNUMAResourcesOperator(objectnames.DefaultNUMAResourcesOperatorCrName, ng)
+				nro.Spec.ExporterImage = "quay.io/custom/image:latest"
+
+				reconciler, err := NewFakeNUMAResourcesOperatorReconciler(platf, defaultOCPVersion, nro)
+				Expect(err).ToNot(HaveOccurred())
+
+				key := client.ObjectKeyFromObject(nro)
+				Expect(reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})).ToNot(CauseRequeue())
+
+				Expect(reconciler.Client.Get(ctx, key, nro)).ToNot(HaveOccurred())
+				Expect(nro).To(BeDegradedWithReason(status.ReasonCustomUserImage))
+			})
+
+			It("should allow custom image and not degrade when image restriction is disabled", func(ctx context.Context) {
+				pn := "test"
+				ng := nropv1.NodeGroup{
+					PoolName: &pn,
+				}
+				nro := testobjs.NewNUMAResourcesOperator(objectnames.DefaultNUMAResourcesOperatorCrName, ng)
+				nro.Spec.ExporterImage = "quay.io/custom/image:latest"
+
+				mcpSelector := &metav1.LabelSelector{
+					MatchLabels: map[string]string{
+						pn: pn,
+					},
+				}
+				mcp := testobjs.NewMachineConfigPool(pn, mcpSelector.MatchLabels, mcpSelector, mcpSelector)
+
+				reconciler, err := NewFakeNUMAResourcesOperatorReconciler(platf, defaultOCPVersion, nro, mcp)
+				Expect(err).ToNot(HaveOccurred())
+				reconciler.OverridableRTEImage = true
+
+				key := client.ObjectKeyFromObject(nro)
+				Expect(reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})).ToNot(CauseRequeue())
+
+				Expect(reconciler.Client.Get(ctx, key, nro)).ToNot(HaveOccurred())
+				degradedCondition := getConditionByType(nro.Status.Conditions, status.ConditionDegraded)
+				Expect(degradedCondition.Status).To(Equal(metav1.ConditionFalse), "should not be degraded when image restriction is disabled")
+
+				availableCondition := getConditionByType(nro.Status.Conditions, status.ConditionAvailable)
+				Expect(availableCondition).ToNot(BeNil())
+				Expect(availableCondition.Status).To(Equal(metav1.ConditionTrue), "should be available when image restriction is disabled")
 			})
 		})
 

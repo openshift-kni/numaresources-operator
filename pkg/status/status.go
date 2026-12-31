@@ -50,8 +50,10 @@ const (
 
 // TODO: are we duping these?
 const (
-	ReasonAsExpected    = "AsExpected"
-	ReasonInternalError = "InternalError"
+	ReasonAsExpected            = "AsExpected"
+	ReasonInternalError         = "InternalError"
+	ReasonCustomUserImage       = "CustomUserImage"
+	ReasonInvalidSchedulerImage = "InvalidSchedulerImage"
 )
 
 const (

@@ -134,7 +134,7 @@ var _ = Describe("[serial][disruptive] numaresources configuration management", 
 	Context("cluster has at least one suitable node", func() {
 		timeout := 5 * time.Minute
 
-		It("[test_id:47674][reboot_required][slow][images][tier2] should be able to modify the configurable values under the NUMAResourcesOperator CR", Label("reboot_required", "slow", "images", "tier2"), func() {
+		It("[test_id:47674][reboot_required][slow][tier2] should be able to modify the configurable values under the NUMAResourcesOperator CR", Label("reboot_required", "slow", "tier2"), func() {
 			fxt.IsRebootTest = true
 			nroOperObj := &nropv1.NUMAResourcesOperator{}
 			nroKey := objects.NROObjectKey()
@@ -287,37 +287,6 @@ var _ = Describe("[serial][disruptive] numaresources configuration management", 
 				}
 				return true, nil
 			}).WithTimeout(10 * time.Minute).WithPolling(30 * time.Second).Should(BeTrue())
-
-			By(fmt.Sprintf("modifying the NUMAResourcesOperator ExporterImage field to %q", serialconfig.GetRteCiImage()))
-			Eventually(func(g Gomega) {
-				err := fxt.Client.Get(context.TODO(), client.ObjectKeyFromObject(initialNroOperObj), nroOperObj)
-				g.Expect(err).ToNot(HaveOccurred())
-
-				nroOperObj.Spec.ExporterImage = serialconfig.GetRteCiImage()
-				err = fxt.Client.Update(context.TODO(), nroOperObj)
-				g.Expect(err).ToNot(HaveOccurred())
-			}).WithTimeout(10 * time.Minute).WithPolling(30 * time.Second).Should(Succeed())
-
-			By("checking RTE has the correct image")
-			Eventually(func() (bool, error) {
-				dss, err := objects.GetDaemonSetsOwnedBy(fxt.Client, nroOperObj.ObjectMeta)
-				Expect(err).ToNot(HaveOccurred())
-
-				if len(dss) == 0 {
-					klog.Warningf("no daemonsets found owned by %q named %q", nroOperObj.Kind, nroOperObj.Name)
-					return false, nil
-				}
-
-				for _, ds := range dss {
-					// RTE container shortcut
-					cnt := ds.Spec.Template.Spec.Containers[0]
-					if cnt.Image != serialconfig.GetRteCiImage() {
-						klog.Warningf("container: %q image not updated yet. expected %q actual %q", cnt.Name, serialconfig.GetRteCiImage(), cnt.Image)
-						return false, nil
-					}
-				}
-				return true, nil
-			}).WithTimeout(5*time.Minute).WithPolling(10*time.Second).Should(BeTrue(), "failed to update RTE container with image %q", serialconfig.GetRteCiImage())
 
 			By(fmt.Sprintf("modifying the NUMAResourcesOperator LogLevel field to %q", operatorv1.Trace))
 			Eventually(func(g Gomega) {
