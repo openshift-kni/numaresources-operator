@@ -14,6 +14,11 @@ issues:
   # restore some of the defaults
   # (fill in the rest as needed)
   exclude-rules:
+    # Conversion, reconciliation, and their tests must handle the legacy field.
+    - path: '^(api/v1alpha1/numaresourcesoperator_conversion|internal/controller/numaresourcesoperator_controller(_test)?|test/e2e/install/install_test)\.go$'
+      text: 'SA1019: .*\.Spec\.ExporterImage is deprecated:'
+      linters:
+        - staticcheck
     - path: "api/*"
       linters:
         - lll
