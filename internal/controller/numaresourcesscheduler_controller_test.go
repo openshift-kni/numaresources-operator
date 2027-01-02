@@ -48,6 +48,7 @@ import (
 	depobjupdate "github.com/k8stopologyawareschedwg/deployer/pkg/objectupdate"
 	nropv1 "github.com/openshift-kni/numaresources-operator/api/v1"
 	"github.com/openshift-kni/numaresources-operator/internal/api/annotations"
+	schedulerapi "github.com/openshift-kni/numaresources-operator/internal/api/scheduler"
 	testobjs "github.com/openshift-kni/numaresources-operator/internal/objects"
 	"github.com/openshift-kni/numaresources-operator/internal/platforminfo"
 	"github.com/openshift-kni/numaresources-operator/pkg/hash"
@@ -59,6 +60,11 @@ import (
 )
 
 const testSchedulerName = "testSchedulerName"
+
+func getSchedulerTestImage() string {
+	iv := schedulerapi.GetImageValidationData()
+	return "some/url@" + iv.Digests.UnsortedList()[0]
+}
 
 func NewFakeNUMAResourcesSchedulerReconciler(initObjects ...runtime.Object) (*NUMAResourcesSchedulerReconciler, error) {
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithStatusSubresource(&nropv1.NUMAResourcesScheduler{}).WithRuntimeObjects(initObjects...).Build()
@@ -72,6 +78,7 @@ func NewFakeNUMAResourcesSchedulerReconciler(initObjects ...runtime.Object) (*NU
 		Scheme:             scheme.Scheme,
 		SchedulerManifests: schedMf,
 		Namespace:          testNamespace,
+		ImageValidation:    schedulerapi.GetImageValidationData(),
 	}, nil
 }
 
@@ -93,8 +100,65 @@ var _ = ginkgo.Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 	ginkgo.Context("with unexpected NRS CR name", func() {
 		ginkgo.It("should updated the CR condition to degraded", func() {
-			nrs := testobjs.NewNUMAResourcesScheduler("test", "some/url:latest", testSchedulerName, 9*time.Second)
+			nrs := testobjs.NewNUMAResourcesScheduler("test", getSchedulerTestImage(), testSchedulerName, 9*time.Second)
 			verifyDegradedCondition(nrs, status.ConditionTypeIncorrectNUMAResourcesSchedulerResourceName)
+		})
+	})
+
+	ginkgo.Context("with scheduler image validation", func() {
+		ginkgo.When("scheduler image validation is enabled - default case", func() {
+			ginkgo.It("should degrade status when image is not pinned by SHA256 digest", func(ctx context.Context) {
+				image := "some/url:v4.22.0"
+				nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", image, testSchedulerName, 9*time.Second)
+				reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(nrs)
+				gomega.Expect(err).ToNot(gomega.HaveOccurred())
+				key := client.ObjectKeyFromObject(nrs)
+				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				gomega.Expect(err).ToNot(gomega.HaveOccurred())
+
+				gomega.Expect(reconciler.Client.Get(ctx, key, nrs)).To(gomega.Succeed())
+				degradedCondition := getConditionByType(nrs.Status.Conditions, status.ConditionDegraded)
+				gomega.Expect(degradedCondition.Status).To(gomega.Equal(metav1.ConditionTrue))
+				gomega.Expect(degradedCondition.Reason).To(gomega.Equal(status.ReasonInvalidSchedulerImage))
+				gomega.Expect(degradedCondition.Message).To(gomega.ContainSubstring("image %q must be referenced by digest, not by tag", image))
+			})
+
+			ginkgo.It("should degrade status when image is pinned by untrusted SHA256 digest", func(ctx context.Context) {
+				image := "some/url@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+				nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", image, testSchedulerName, 9*time.Second)
+				reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(nrs)
+				gomega.Expect(err).ToNot(gomega.HaveOccurred())
+				key := client.ObjectKeyFromObject(nrs)
+				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				gomega.Expect(err).ToNot(gomega.HaveOccurred())
+
+				gomega.Expect(reconciler.Client.Get(ctx, key, nrs)).To(gomega.Succeed())
+				degradedCondition := getConditionByType(nrs.Status.Conditions, status.ConditionDegraded)
+				gomega.Expect(degradedCondition.Status).To(gomega.Equal(metav1.ConditionTrue))
+				gomega.Expect(degradedCondition.Reason).To(gomega.Equal(status.ReasonInvalidSchedulerImage))
+				gomega.Expect(degradedCondition.Message).To(gomega.ContainSubstring("is not in the trusted list"))
+			})
+		})
+
+		ginkgo.When("scheduler image validation is OFF", func() {
+			ginkgo.It("should NOT degrade status when image digest is not found among trusted digests", func(ctx context.Context) {
+				testSHA := "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+				nrs := testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url@"+testSHA, testSchedulerName, 9*time.Second)
+				initObjects := []runtime.Object{nrs}
+				initObjects = append(initObjects, fakeNodes(3, 3)...)
+				reconciler, err := NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
+				gomega.Expect(err).ToNot(gomega.HaveOccurred())
+
+				reconciler.ImageValidation.Enabled = false
+
+				key := client.ObjectKeyFromObject(nrs)
+				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				gomega.Expect(err).ToNot(gomega.HaveOccurred())
+
+				gomega.Expect(reconciler.Client.Get(ctx, key, nrs)).To(gomega.Succeed())
+				degradedCondition := getConditionByType(nrs.Status.Conditions, status.ConditionDegraded)
+				gomega.Expect(degradedCondition.Status).To(gomega.Equal(metav1.ConditionFalse))
+			})
 		})
 	})
 
@@ -104,7 +168,7 @@ var _ = ginkgo.Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 		ginkgo.BeforeEach(func() {
 			var err error
-			nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+			nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 			reconciler, err = NewFakeNUMAResourcesSchedulerReconciler(nrs)
 			gomega.Expect(err).ToNot(gomega.HaveOccurred())
 		})
@@ -683,7 +747,7 @@ var _ = ginkgo.Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 		ginkgo.BeforeEach(func() {
 			var err error
-			nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+			nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 			initObjects := []runtime.Object{nrs}
 			initObjects = append(initObjects, fakeNodes(numOfMasters, 3)...)
 			reconciler, err = NewFakeNUMAResourcesSchedulerReconciler(initObjects...)
@@ -774,7 +838,7 @@ var _ = ginkgo.Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 			ginkgo.DescribeTable("should configure by default the informerMode to the expected when field is not set", func(reconcilerPlatInfo platforminfo.PlatformInfo, expectedInformer string) {
 				var err error
-				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 				reconciler, err = NewFakeNUMAResourcesSchedulerReconciler(nrs)
 				gomega.Expect(err).ToNot(gomega.HaveOccurred())
 
@@ -810,7 +874,7 @@ var _ = ginkgo.Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 			ginkgo.DescribeTable("should preserve informerMode value if set", func(reconcilerPlatInfo platforminfo.PlatformInfo) {
 				var err error
-				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 				infMode := nropv1.SchedulerInformerDedicated
 				nrs.Spec.SchedulerInformer = &infMode
 				reconciler, err = NewFakeNUMAResourcesSchedulerReconciler(nrs)
@@ -835,7 +899,7 @@ var _ = ginkgo.Describe("Test NUMAResourcesScheduler Reconcile", func() {
 
 			ginkgo.DescribeTable("should allow to update the informerMode to be Dedicated after an overridden default", func(reconcilerPlatInfo platforminfo.PlatformInfo) {
 				var err error
-				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", "some/url:latest", testSchedulerName, 11*time.Second)
+				nrs = testobjs.NewNUMAResourcesScheduler("numaresourcesscheduler", getSchedulerTestImage(), testSchedulerName, 11*time.Second)
 				reconciler, err = NewFakeNUMAResourcesSchedulerReconciler(nrs)
 				gomega.Expect(err).ToNot(gomega.HaveOccurred())
 
